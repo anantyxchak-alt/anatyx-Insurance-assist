@@ -5,14 +5,14 @@ Supports:
 2. Pure-Python PDF text stream fallback (for local zero-dep testing & demo PDFs).
 3. Scan quality gate: detects unreadable / low-text / blurred scans and returns
    a clear user prompt asking for a sharper copy instead of guessing.
-4. Gemini Vision OCR hook for scanned image PDFs (when GEMINI_API_KEY is set).
 """
 
 from __future__ import annotations
 
 import re
-from pathlib import Path
 from typing import Any
+
+from app.core.paths import get_sample_data_dir
 
 
 MIN_CHARS_PER_PAGE = 40
@@ -21,7 +21,6 @@ MIN_QUALITY_SCORE = 0.60
 
 def extract_text_from_pdf(pdf_bytes: bytes) -> tuple[list[str], float, str]:
     """Extract per-page text and return (pages_text, quality_score, engine_used)."""
-    # Prefer PyMuPDF if available
     try:
         import fitz  # type: ignore
 
@@ -34,7 +33,6 @@ def extract_text_from_pdf(pdf_bytes: bytes) -> tuple[list[str], float, str]:
     except ImportError:
         pass
 
-    # Pure-Python lightweight fallback for uncompressed text PDFs
     raw = pdf_bytes.decode("latin-1", errors="ignore")
     chunks = re.findall(r"\(([^()\\]*(?:\\.[^()\\]*)*)\)\s*Tj", raw)
     cleaned = [
@@ -66,9 +64,9 @@ def check_scan_quality(quality_score: float, pages_text: list[str]) -> dict[str,
 
 
 def load_sample_pdf_bytes(relative_path: str) -> bytes:
-    """Safely load a sample PDF from sample_data/."""
-    root = Path(__file__).resolve().parents[3]
-    target = (root / relative_path).resolve()
-    if not str(target).startswith(str((root / "sample_data").resolve())):
+    """Safely load a sample PDF from sample_data/ (local or Docker mount)."""
+    sample_root = get_sample_data_dir()
+    target = (sample_root / relative_path).resolve()
+    if not target.is_relative_to(sample_root):
         raise ValueError("Invalid sample path")
     return target.read_bytes()

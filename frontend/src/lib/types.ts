@@ -15,6 +15,19 @@ export type ItemCategory =
 
 export type PersonaType = "patient" | "hospital" | "agent" | "employer";
 
+export interface AuthUser {
+  id: string;
+  email: string;
+  name: string;
+  role: PersonaType;
+}
+
+export interface AuthResponse {
+  access_token: string;
+  token_type: string;
+  user: AuthUser;
+}
+
 export interface PolicyClauseCitation {
   clause_code: string;
   title: string;
@@ -30,7 +43,7 @@ export interface PolicyLimits {
   policy_name: string;
   insurer_name: string;
   policy_number: string;
-  sum_insured: string;
+  sum_insured: string | null;
   room_rent_daily_cap: string | null;
   icu_daily_cap: string | null;
   proportionate_deduction_applies: boolean;
@@ -113,6 +126,9 @@ export interface CaseRecord {
   policy_limits: PolicyLimits;
   bill_items: BillItem[];
   verified_by_user: boolean;
+  clause_source?: "uploaded_policy" | "demo_policy_only";
+  clause_source_message?: string | null;
+  parsed_clause_count?: number;
   pii_redactions: Record<string, number>;
   masked_sample_preview?: string;
   quality_gate?: {

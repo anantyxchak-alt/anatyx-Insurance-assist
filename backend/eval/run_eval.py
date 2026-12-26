@@ -11,17 +11,23 @@ import json
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "backend"))
+ROOT = Path(__file__).resolve().parents[1]
+if (ROOT / "app").exists():
+    sys.path.insert(0, str(ROOT))
+else:
+    sys.path.insert(0, str(ROOT.parent / "backend"))
 
 from app.core.clause_search import match_clauses_for_bill
 from app.core.ocr_pipeline import extract_text_from_pdf
+from app.core.paths import get_golden_dir, get_sample_data_dir
 from app.core.rules_engine import evaluate_bill
 
 
 def main() -> None:
-    gt = json.loads((ROOT / "sample_data" / "golden" / "ground_truth.json").read_text(encoding="utf-8"))
-    clauses = json.loads((ROOT / "sample_data" / "golden" / "policy_clauses.json").read_text(encoding="utf-8"))
+    golden_dir = get_golden_dir()
+    sample_dir = get_sample_data_dir()
+    gt = json.loads((golden_dir / "ground_truth.json").read_text(encoding="utf-8"))
+    clauses = json.loads((golden_dir / "policy_clauses.json").read_text(encoding="utf-8"))
 
     total_items = 0
     pdf_items_found = 0
@@ -36,7 +42,7 @@ def main() -> None:
     print("=" * 68)
 
     for s in scenarios:
-        pdf_path = ROOT / "sample_data" / "bills" / s["filename"]
+        pdf_path = sample_dir / "bills" / s["filename"]
         pages, _, _ = extract_text_from_pdf(pdf_path.read_bytes())
         full_text = "\n".join(pages).lower()
 

@@ -1,10 +1,6 @@
-import {
-  buildLocalLetter,
-  buildLocalSampleCase,
-  DEMO_SAMPLES,
-  evaluateLocally,
-} from "./demo-data";
 import type {
+  AuthResponse,
+  AuthUser,
   BillItem,
   CaseRecord,
   DraftLetter,
@@ -14,91 +10,189 @@ import type {
 } from "./types";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
-const STORAGE_PREFIX = "anatyx_local_case_";
+const TOKEN_STORAGE_KEY = "anatyx_access_token";
 
-function saveLocalCase(record: CaseRecord) {
-  if (typeof window !== "undefined") {
-    localStorage.setItem(STORAGE_PREFIX + record.id, JSON.stringify(record));
+export class ApiError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
   }
 }
 
-function readLocalCase(caseId: string): CaseRecord | null {
+export function getStoredToken(): string | null {
   if (typeof window === "undefined") return null;
-  const raw = localStorage.getItem(STORAGE_PREFIX + caseId);
-  if (raw) {
-    try {
-      return JSON.parse(raw) as CaseRecord;
-    } catch {
-      return null;
+  return sessionStorage.getItem(TOKEN_STORAGE_KEY);
+}
+
+export function setStoredToken(token: string | null): void {
+  if (typeof window === "undefined") return;
+  if (token) {
+    sessionStorage.setItem(TOKEN_STORAGE_KEY, token);
+  } else {
+    sessionStorage.removeItem(TOKEN_STORAGE_KEY);
+  }
+}
+
+function buildHeaders(extra?: Record<string, string>): Record<string, string> {
+  const headers: Record<string, string> = { ...(extra || {}) };
+  const token = getStoredToken();
+  if (token) {
+    headers["Authorization"] = `Bearer ${token}`;
+  }
+  return headers;
+}
+
+async function parseError(res: Response, fallbackMsg: string): Promise<ApiError> {
+  const body = await res.json().catch(() => null);
+  let msg = fallbackMsg;
+  if (body?.detail) {
+    if (typeof body.detail === "string") {
+      msg = body.detail;
+    } else if (Array.isArray(body.detail)) {
+      msg = body.detail
+        .map((e: { loc?: string[]; msg?: string }) =>
+          e.loc ? `${e.loc.slice(1).join(".")}: ${e.msg}` : e.msg
+        )
+        .filter(Boolean)
+        .join("; ");
+    } else if (typeof body.detail === "object" && body.detail.message) {
+      msg = String(body.detail.message);
     }
   }
-  if (caseId.startsWith("demo-")) {
-    const built = buildLocalSampleCase(caseId.replace("demo-", ""));
-    if (built) saveLocalCase(built);
-    return built;
-  }
-  return null;
+  return new ApiError(res.status, msg);
 }
 
-export async function fetchSamples(): Promise<SampleSummary[]> {
+async function apiFetch<T>(
+  path: string,
+  init: RequestInit = {},
+  fallbackMsg = "Request failed. Please ensure the backend API is running."
+): Promise<T> {
+  let res: Response;
   try {
-    const res = await fetch(`${API_BASE}/api/samples`, { cache: "no-store" });
-    if (!res.ok) throw new Error("API unavailable");
-    return (await res.json()) as SampleSummary[];
-  } catch {
-    return DEMO_SAMPLES;
-  }
-}
-
-export async function loadSampleCase(sampleId: string): Promise<CaseRecord> {
-  try {
-    const res = await fetch(`${API_BASE}/api/samples/${sampleId}/load`, {
-      method: "POST",
+    res = await fetch(`${API_BASE}${path}`, {
+      ...init,
+      credentials: "include",
+      headers: buildHeaders(init.headers as Record<string, string> | undefined),
     });
-    if (!res.ok) throw new Error("API unavailable");
-    const data = (await res.json()) as CaseRecord;
-    saveLocalCase(data);
-    return data;
   } catch {
-    const fallback = buildLocalSampleCase(sampleId);
-    if (!fallback) throw new Error("Unknown sample bill");
-    saveLocalCase(fallback);
-    return fallback;
+    throw new ApiError(
+      0,
+      `Could not reach the backend API at ${API_BASE}. Please start the FastAPI server and try again.`
+    );
   }
+  if (!res.ok) {
+    throw await parseError(res, fallbackMsg);
+  }
+  return (await res.json()) as T;
 }
 
-export async function uploadCase(formData: FormData): Promise<CaseRecord> {
-  const res = await fetch(`${API_BASE}/api/cases`, {
-    method: "POST",
-    body: formData,
-  });
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    const msg =
-      typeof err.detail === "object"
-        ? err.detail.message
-        : err.detail || "Upload failed. Ensure the FastAPI backend is running.";
-    throw new Error(msg);
-  }
-  const data = (await res.json()) as CaseRecord;
-  saveLocalCase(data);
+// ----------------------------------------------------------------------
+// Auth API
+// ----------------------------------------------------------------------
+export async function registerUser(payload: {
+  email: string;
+  password: string;
+  name: string;
+  role?: PersonaType;
+}): Promise<AuthResponse> {
+  const data = await apiFetch<AuthResponse>(
+    "/api/auth/register",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    },
+    "Registration failed."
+  );
+  setStoredToken(data.access_token);
   return data;
 }
 
-export async function getCase(caseId: string): Promise<CaseRecord> {
+export async function loginUser(payload: {
+  email: string;
+  password: string;
+}): Promise<AuthResponse> {
+  const data = await apiFetch<AuthResponse>(
+    "/api/auth/login",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    },
+    "Invalid email or password."
+  );
+  setStoredToken(data.access_token);
+  return data;
+}
+
+export async function logoutUser(): Promise<void> {
   try {
-    const res = await fetch(`${API_BASE}/api/cases/${caseId}`, {
-      cache: "no-store",
+    await apiFetch<{ logged_out: boolean }>("/api/auth/logout", {
+      method: "POST",
     });
-    if (!res.ok) throw new Error("Fallback");
-    const data = (await res.json()) as CaseRecord;
-    saveLocalCase(data);
-    return data;
-  } catch {
-    const local = readLocalCase(caseId);
-    if (!local) throw new Error("Case not found or deleted.");
-    return local;
+  } finally {
+    setStoredToken(null);
   }
+}
+
+export async function fetchMe(): Promise<AuthUser | null> {
+  try {
+    return await apiFetch<AuthUser>("/api/auth/me", { cache: "no-store" });
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 401) {
+      setStoredToken(null);
+      return null;
+    }
+    throw err;
+  }
+}
+
+// ----------------------------------------------------------------------
+// Samples & Cases (all calculations happen strictly on the backend)
+// ----------------------------------------------------------------------
+export async function fetchSamples(): Promise<SampleSummary[]> {
+  return apiFetch<SampleSummary[]>(
+    "/api/samples",
+    { cache: "no-store" },
+    "Failed to load sample bills from the backend."
+  );
+}
+
+export async function loadSampleCase(sampleId: string): Promise<CaseRecord> {
+  return apiFetch<CaseRecord>(
+    `/api/samples/${encodeURIComponent(sampleId)}/load`,
+    { method: "POST" },
+    "Failed to load sample bill."
+  );
+}
+
+export async function listMyCases(): Promise<CaseRecord[]> {
+  return apiFetch<CaseRecord[]>(
+    "/api/cases",
+    { cache: "no-store" },
+    "Failed to fetch your saved cases."
+  );
+}
+
+export async function uploadCase(formData: FormData): Promise<CaseRecord> {
+  return apiFetch<CaseRecord>(
+    "/api/cases",
+    {
+      method: "POST",
+      body: formData,
+    },
+    "Upload failed."
+  );
+}
+
+export async function getCase(caseId: string): Promise<CaseRecord> {
+  return apiFetch<CaseRecord>(
+    `/api/cases/${encodeURIComponent(caseId)}`,
+    { cache: "no-store" },
+    "Case not found or deleted."
+  );
 }
 
 export async function submitCaseReview(
@@ -110,77 +204,47 @@ export async function submitCaseReview(
     verified_by_user: boolean;
   }
 ): Promise<CaseRecord> {
-  try {
-    const res = await fetch(`${API_BASE}/api/cases/${caseId}/review`, {
+  const body = await apiFetch<{
+    case_id: string;
+    status: string;
+    verified_by_user: boolean;
+    clause_source?: "uploaded_policy" | "demo_policy_only";
+    clause_source_message?: string | null;
+    evaluation: CaseRecord["evaluation"];
+  }>(
+    `/api/cases/${encodeURIComponent(caseId)}/review`,
+    {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
-    });
-    if (!res.ok) throw new Error("Fallback");
-    const body = await res.json();
-    const existing = readLocalCase(caseId);
-    const merged: CaseRecord = {
-      ...(existing as CaseRecord),
-      id: caseId,
-      policy_limits: payload.policy_limits,
-      bill_items: payload.bill_items,
-      daily_room_rate: payload.daily_room_rate,
-      verified_by_user: payload.verified_by_user,
-      evaluation: body.evaluation,
-      status: "completed",
-    };
-    saveLocalCase(merged);
-    return merged;
-  } catch {
-    const existing = readLocalCase(caseId);
-    if (!existing) throw new Error("Case not found");
-    const evalRes = evaluateLocally(
-      payload.policy_limits,
-      payload.bill_items,
-      payload.daily_room_rate
-    );
-    const updated: CaseRecord = {
-      ...existing,
-      policy_limits: payload.policy_limits,
-      bill_items: payload.bill_items,
-      daily_room_rate: payload.daily_room_rate,
-      verified_by_user: payload.verified_by_user,
-      evaluation: evalRes,
-      status: "completed",
-    };
-    saveLocalCase(updated);
-    return updated;
-  }
+    },
+    "Failed to save review and compute verdicts."
+  );
+  // Fetch the persisted server state rather than merging or recalculating client-side
+  return getCase(body.case_id);
 }
 
 export async function generateDraftLetter(
   caseId: string,
   letterType: "query" | "appeal"
 ): Promise<DraftLetter> {
-  try {
-    const res = await fetch(`${API_BASE}/api/cases/${caseId}/letter`, {
+  return apiFetch<DraftLetter>(
+    `/api/cases/${encodeURIComponent(caseId)}/letter`,
+    {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ letter_type: letterType }),
-    });
-    if (!res.ok) throw new Error("Fallback");
-    return (await res.json()) as DraftLetter;
-  } catch {
-    const existing = readLocalCase(caseId);
-    if (!existing) throw new Error("Case not found");
-    return buildLocalLetter(existing, letterType);
-  }
+    },
+    "Failed to generate draft letter."
+  );
 }
 
 export async function deleteCaseData(caseId: string): Promise<void> {
-  if (typeof window !== "undefined") {
-    localStorage.removeItem(STORAGE_PREFIX + caseId);
-  }
-  try {
-    await fetch(`${API_BASE}/api/cases/${caseId}`, { method: "DELETE" });
-  } catch {
-    // Already cleared locally
-  }
+  await apiFetch<{ deleted: boolean }>(
+    `/api/cases/${encodeURIComponent(caseId)}`,
+    { method: "DELETE" },
+    "Failed to delete case data."
+  );
 }
 
 export async function previewPiiMasking(text: string): Promise<{
@@ -188,32 +252,15 @@ export async function previewPiiMasking(text: string): Promise<{
   counts_by_type: Record<string, number>;
   total_redactions: number;
 }> {
-  try {
-    const res = await fetch(`${API_BASE}/api/pii/preview`, {
+  return apiFetch(
+    "/api/pii/preview",
+    {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ text }),
-    });
-    if (!res.ok) throw new Error("Fallback");
-    return await res.json();
-  } catch {
-    // Client-side preview matching backend regex patterns
-    const counts: Record<string, number> = {};
-    const replace = (pattern: RegExp, label: string, input: string) =>
-      input.replace(pattern, () => {
-        counts[label] = (counts[label] || 0) + 1;
-        return `[${label}_${counts[label]}]`;
-      });
-    let masked = text;
-    masked = replace(/\b[2-9]\d{3}[\s-]?\d{4}[\s-]?\d{4}\b/g, "AADHAAR", masked);
-    masked = replace(/\b[A-Z]{5}[0-9]{4}[A-Z]\b/g, "PAN", masked);
-    masked = replace(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, "EMAIL", masked);
-    masked = replace(/(?:\+91[\s-]?)?[6-9]\d{4}[\s-]?\d{5}\b/g, "PHONE", masked);
-    masked = replace(/\b(?:DEMO-)?POL-[A-Z0-9-]{4,24}\b/gi, "POLICY_NO", masked);
-    masked = replace(/\bUHID-[A-Z0-9-]{4,24}\b/gi, "UHID", masked);
-    const total = Object.values(counts).reduce((a, b) => a + b, 0);
-    return { masked_text: masked, counts_by_type: counts, total_redactions: total };
-  }
+    },
+    "Failed to preview PII masking."
+  );
 }
 
 export async function submitPilotInquiry(payload: {
@@ -225,18 +272,13 @@ export async function submitPilotInquiry(payload: {
   monthly_volume?: string;
   notes?: string;
 }): Promise<{ received: boolean; message: string }> {
-  try {
-    const res = await fetch(`${API_BASE}/api/pilots`, {
+  return apiFetch(
+    "/api/pilots",
+    {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
-    });
-    if (!res.ok) throw new Error("Fallback");
-    return await res.json();
-  } catch {
-    return {
-      received: true,
-      message: "Demo mode: inquiry captured locally! Connect FastAPI to persist pilot leads.",
-    };
-  }
+    },
+    "Failed to submit pilot inquiry."
+  );
 }

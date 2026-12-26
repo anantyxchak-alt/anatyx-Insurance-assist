@@ -19,13 +19,21 @@ export default function PrivacyPage() {
   const [masked, setMasked] = useState<string>("");
   const [counts, setCounts] = useState<Record<string, number>>({});
   const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   async function runPreview() {
     setLoading(true);
+    setError(null);
     try {
       const res = await previewPiiMasking(input);
       setMasked(res.masked_text);
       setCounts(res.counts_by_type);
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Could not run PII preview. Please start the backend API."
+      );
     } finally {
       setLoading(false);
     }
@@ -70,6 +78,11 @@ export default function PrivacyPage() {
               <EyeOff className="h-4 w-4" />
               {loading ? "Masking..." : "Run PII Redaction Preview"}
             </button>
+            {error && (
+              <p className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-3 py-2">
+                {error}
+              </p>
+            )}
           </div>
 
           <div className="space-y-3">

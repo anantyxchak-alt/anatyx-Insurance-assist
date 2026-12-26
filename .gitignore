@@ -7,6 +7,9 @@ venv/
 .pytest_cache/
 backend/.local_data/
 backend/coverage.xml
+*.db
+*.db-wal
+*.db-shm
 
 # SonarQube
 .scannerwork/

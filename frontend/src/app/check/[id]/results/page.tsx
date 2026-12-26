@@ -13,7 +13,7 @@ import {
 } from "lucide-react";
 import { CitationDrawer } from "@/components/CitationDrawer";
 import { DisclaimerBanner } from "@/components/DisclaimerBanner";
-import { deleteCaseData, getCase } from "@/lib/api";
+import { ApiError, deleteCaseData, getCase } from "@/lib/api";
 import {
   categoryLabel,
   formatINR,
@@ -32,20 +32,34 @@ export default function ResultsPage() {
   const [activeVerdict, setActiveVerdict] = useState<ItemVerdict | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     getCase(caseId)
       .then(setRecord)
+      .catch((err) => {
+        if (err instanceof ApiError && err.status === 401) {
+          router.push("/login");
+          return;
+        }
+        setError(err instanceof Error ? err.message : "Failed to load results.");
+      })
       .finally(() => setLoading(false));
-  }, [caseId]);
+  }, [caseId, router]);
 
   async function handleDelete() {
     if (!confirm("Permanently delete this bill analysis and all extracted data?")) {
       return;
     }
+    setError(null);
     setDeleting(true);
-    await deleteCaseData(caseId);
-    router.push("/check");
+    try {
+      await deleteCaseData(caseId);
+      router.push("/check");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to delete case.");
+      setDeleting(false);
+    }
   }
 
   if (loading) {
@@ -57,11 +71,11 @@ export default function ResultsPage() {
     );
   }
 
-  if (!record || !record.evaluation) {
+  if (error || !record || !record.evaluation) {
     return (
       <div className="max-w-xl mx-auto px-4 py-16 text-center space-y-4">
         <p className="text-slate-700 text-sm">
-          Results not found or this case has already been deleted.
+          {error || "Results not found or this case has already been deleted."}
         </p>
         <Link
           href="/check"
@@ -135,6 +149,24 @@ export default function ResultsPage() {
         </div>
 
         <DisclaimerBanner compact />
+
+        {record.clause_source_message && (
+          <div
+            className={`rounded-xl border px-4 py-3 text-xs sm:text-sm ${
+              record.clause_source === "uploaded_policy"
+                ? "bg-emerald-50 border-emerald-200 text-emerald-900"
+                : "bg-sky-50 border-sky-200 text-sky-900"
+            }`}
+          >
+            <strong>
+              {record.clause_source === "uploaded_policy"
+                ? "Uploaded Policy Clauses"
+                : "Demo Policy Only"}
+              :
+            </strong>{" "}
+            {record.clause_source_message}
+          </div>
+        )}
 
         {/* Summary KPI Cards */}
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">

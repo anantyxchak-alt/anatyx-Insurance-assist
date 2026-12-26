@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useParams } from "next/navigation";
+import { useParams, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import {
   ArrowLeft,
@@ -13,11 +13,12 @@ import {
   Printer,
 } from "lucide-react";
 import { DisclaimerBanner } from "@/components/DisclaimerBanner";
-import { generateDraftLetter } from "@/lib/api";
+import { ApiError, generateDraftLetter } from "@/lib/api";
 import type { DraftLetter } from "@/lib/types";
 
 export default function LetterPage() {
   const params = useParams<{ id: string }>();
+  const router = useRouter();
   const caseId = params.id;
 
   const [letterType, setLetterType] = useState<"query" | "appeal">("query");
@@ -25,17 +26,26 @@ export default function LetterPage() {
   const [editedText, setEditedText] = useState("");
   const [checkedItems, setCheckedItems] = useState<Record<number, boolean>>({});
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
 
   useEffect(() => {
     setLoading(true);
+    setError(null);
     generateDraftLetter(caseId, letterType)
       .then((res) => {
         setLetter(res);
         setEditedText(res.content_md);
       })
+      .catch((err) => {
+        if (err instanceof ApiError && err.status === 401) {
+          router.push("/login");
+          return;
+        }
+        setError(err instanceof Error ? err.message : "Failed to draft letter.");
+      })
       .finally(() => setLoading(false));
-  }, [caseId, letterType]);
+  }, [caseId, letterType, router]);
 
   async function handleCopy() {
     await navigator.clipboard.writeText(editedText);
@@ -107,6 +117,10 @@ export default function LetterPage() {
           <div className="min-h-[40vh] flex items-center justify-center text-slate-600 text-sm gap-2">
             <Loader2 className="h-4 w-4 animate-spin" />
             Drafting letter with exact figures &amp; clauses...
+          </div>
+        ) : error ? (
+          <div className="rounded-xl bg-rose-50 border border-rose-200 p-5 text-sm text-rose-800">
+            {error}
           </div>
         ) : (
           <div className="grid lg:grid-cols-12 gap-6">

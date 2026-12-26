@@ -13,7 +13,7 @@ import {
   Plus,
   Trash2,
 } from "lucide-react";
-import { getCase, submitCaseReview } from "@/lib/api";
+import { ApiError, getCase, submitCaseReview } from "@/lib/api";
 import type { BillItem, CaseRecord, ItemCategory, PolicyLimits } from "@/lib/types";
 
 const CATEGORIES: { value: ItemCategory; label: string }[] = [
@@ -48,9 +48,15 @@ export default function ReviewPage() {
         setItems(data.bill_items);
         setDailyRoomRate(data.daily_room_rate || "");
       })
-      .catch((e) => setError(e.message))
+      .catch((e) => {
+        if (e instanceof ApiError && e.status === 401) {
+          router.push("/login");
+          return;
+        }
+        setError(e.message);
+      })
       .finally(() => setLoading(false));
-  }, [caseId]);
+  }, [caseId, router]);
 
   function updateItem(idx: number, patch: Partial<BillItem>) {
     setItems((prev) =>
@@ -82,6 +88,7 @@ export default function ReviewPage() {
 
   async function handleConfirmAndRun() {
     if (!limits) return;
+    setError(null);
     setSaving(true);
     try {
       await submitCaseReview(caseId, {
@@ -92,6 +99,10 @@ export default function ReviewPage() {
       });
       router.push(`/check/${caseId}/results`);
     } catch (e) {
+      if (e instanceof ApiError && e.status === 401) {
+        router.push("/login");
+        return;
+      }
       setError(e instanceof Error ? e.message : "Failed to save review.");
     } finally {
       setSaving(false);
@@ -157,6 +168,28 @@ export default function ReviewPage() {
           </div>
         </div>
 
+        {/* Clause Source Notice */}
+        {record.clause_source_message && (
+          <div
+            className={`rounded-xl border p-4 flex items-start gap-3 text-xs sm:text-sm ${
+              record.clause_source === "uploaded_policy"
+                ? "bg-emerald-50 border-emerald-200 text-emerald-900"
+                : "bg-sky-50 border-sky-200 text-sky-900"
+            }`}
+          >
+            <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5" />
+            <div>
+              <span className="font-semibold">
+                {record.clause_source === "uploaded_policy"
+                  ? "Using Uploaded Policy Clauses"
+                  : "Demo Policy Only"}
+                :{" "}
+              </span>
+              {record.clause_source_message}
+            </div>
+          </div>
+        )}
+
         {/* Missing Fields Warning */}
         {limits.missing_fields?.length > 0 && (
           <div className="rounded-xl bg-amber-50 border border-amber-200 p-4 flex items-start gap-3 text-sm text-amber-950">
@@ -189,8 +222,10 @@ export default function ReviewPage() {
               </label>
               <input
                 type="number"
-                value={limits.sum_insured}
-                onChange={(e) => setLimits({ ...limits, sum_insured: e.target.value })}
+                min={1}
+                value={limits.sum_insured ?? ""}
+                onChange={(e) => setLimits({ ...limits, sum_insured: e.target.value || null })}
+                placeholder="Blank = Uncapped / Missing"
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 font-numeric focus:border-teal-600 outline-none"
               />
             </div>
@@ -354,6 +389,8 @@ export default function ReviewPage() {
                     <td className="px-4 py-3 w-32">
                       <input
                         type="number"
+                        min={0}
+                        step="0.01"
                         value={item.billed_amount}
                         onChange={(e) =>
                           updateItem(idx, { billed_amount: e.target.value })

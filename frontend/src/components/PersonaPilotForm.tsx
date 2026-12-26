@@ -24,10 +24,12 @@ export function PersonaPilotForm({
   const [notes, setNotes] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [doneMsg, setDoneMsg] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setSubmitting(true);
+    setErrorMsg(null);
     try {
       const res = await submitPilotInquiry({
         persona,
@@ -44,6 +46,12 @@ export function PersonaPilotForm({
       setEmail("");
       setPhone("");
       setNotes("");
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : "Could not submit inquiry. Please try again."
+      );
     } finally {
       setSubmitting(false);
     }
@@ -137,9 +145,13 @@ export function PersonaPilotForm({
             />
           </div>
           <div className="sm:col-span-2 flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
-            <span className="text-xs text-slate-500">
-              Early-stage pilot — no commitment required.
-            </span>
+            {errorMsg ? (
+              <span className="text-xs text-rose-700">{errorMsg}</span>
+            ) : (
+              <span className="text-xs text-slate-500">
+                Early-stage pilot — no commitment required.
+              </span>
+            )}
             <button
               type="submit"
               disabled={submitting}

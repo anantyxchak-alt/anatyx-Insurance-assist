@@ -1,9 +1,9 @@
-"""Gemini API Wrapper (Structured Extraction, Vision OCR, Embeddings, Letter Polish).
+"""Gemini API Wrapper (Structured Extraction, Embeddings).
 
 SECURITY GUARANTEE:
-Every text prompt passes through `mask_pii()` BEFORE leaving this backend.
-If `GEMINI_API_KEY` is not set, methods cleanly fall back to deterministic local
-demo behaviour so the app stays runnable during offline development.
+Every text prompt passes through `sanitize_for_llm()` BEFORE leaving this backend.
+If `GEMINI_API_KEY` is not set, methods explicitly report `mode="unavailable"`
+instead of silently fabricating fallback data.
 """
 
 from __future__ import annotations
@@ -12,7 +12,7 @@ import json
 import os
 from typing import Any
 
-from app.core.pii_masker import mask_pii
+from app.core.pii_masker import sanitize_for_llm
 
 
 DEFAULT_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
@@ -35,17 +35,19 @@ def gemini_enabled() -> bool:
     return bool(os.getenv("GEMINI_API_KEY")) and _get_client() is not None
 
 
-def extract_bill_items_with_gemini(raw_bill_text: str, extra_names: list[str] | None = None) -> dict[str, Any]:
+def extract_bill_items_with_gemini(
+    raw_bill_text: str, extra_names: list[str] | None = None
+) -> dict[str, Any]:
     """Extract structured hospital bill line items via Gemini after masking PII."""
-    redaction = mask_pii(raw_bill_text, extra_names=extra_names)
+    redaction = sanitize_for_llm(raw_bill_text, extra_names=extra_names)
     client = _get_client()
     if client is None:
         return {
-            "mode": "demo_fallback",
+            "mode": "unavailable",
             "pii_redactions": redaction.counts_by_type,
             "masked_preview": redaction.masked_text[:600],
             "items": [],
-            "note": "GEMINI_API_KEY not configured — using local sample extractor.",
+            "note": "GEMINI_API_KEY is not configured; live bill extraction is unavailable.",
         }
 
     prompt = f"""
@@ -69,16 +71,19 @@ Masked hospital bill text:
     parsed = json.loads(resp.text or "{}")
     parsed["mode"] = "gemini_live"
     parsed["pii_redactions"] = redaction.counts_by_type
+    parsed["masked_preview"] = redaction.masked_text[:600]
     return parsed
 
 
-def extract_policy_limits_with_gemini(raw_schedule_text: str, extra_names: list[str] | None = None) -> dict[str, Any]:
+def extract_policy_limits_with_gemini(
+    raw_schedule_text: str, extra_names: list[str] | None = None
+) -> dict[str, Any]:
     """Extract structured policy schedule limits via Gemini after masking PII."""
-    redaction = mask_pii(raw_schedule_text, extra_names=extra_names)
+    redaction = sanitize_for_llm(raw_schedule_text, extra_names=extra_names)
     client = _get_client()
     if client is None:
         return {
-            "mode": "demo_fallback",
+            "mode": "unavailable",
             "pii_redactions": redaction.counts_by_type,
             "limits": None,
         }
@@ -112,7 +117,7 @@ def embed_text_with_gemini(text: str) -> list[float] | None:
     client = _get_client()
     if client is None:
         return None
-    redaction = mask_pii(text)
+    redaction = sanitize_for_llm(text)
     resp = client.models.embed_content(
         model=EMBED_MODEL,
         contents=redaction.masked_text,

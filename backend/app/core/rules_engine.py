@@ -8,17 +8,45 @@ and returns a full step-by-step calculation_trace for UI transparency.
 
 from __future__ import annotations
 
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from typing import Any
 
 
 TWO_PLACES = Decimal("0.01")
 
 
-def _d(value: Any, default: str = "0") -> Decimal:
+def _parse_decimal(
+    value: Any,
+    field_name: str,
+    *,
+    default: str | None = None,
+    allow_none: bool = False,
+    min_value: Decimal | None = Decimal("0"),
+    strictly_greater_than: Decimal | None = None,
+    max_value: Decimal | None = None,
+) -> Decimal | None:
     if value is None or value == "":
-        return Decimal(default)
-    return Decimal(str(value))
+        if allow_none:
+            return None
+        if default is not None:
+            parsed = Decimal(default)
+        else:
+            raise ValueError(f"{field_name} is required.")
+    else:
+        try:
+            parsed = Decimal(str(value).strip())
+        except (InvalidOperation, ValueError) as exc:
+            raise ValueError(f"{field_name} must be a valid number, got {value!r}.") from exc
+
+    if not parsed.is_finite():
+        raise ValueError(f"{field_name} must be a finite number.")
+    if strictly_greater_than is not None and parsed <= strictly_greater_than:
+        raise ValueError(f"{field_name} must be greater than {strictly_greater_than}.")
+    if min_value is not None and parsed < min_value:
+        raise ValueError(f"{field_name} cannot be negative (got {parsed}).")
+    if max_value is not None and parsed > max_value:
+        raise ValueError(f"{field_name} cannot exceed {max_value} (got {parsed}).")
+    return parsed
 
 
 def _fmt_inr(amount: Decimal) -> str:
@@ -42,26 +70,45 @@ def evaluate_bill(
     matched_clauses: dict[str, list[dict[str, Any]]],
     daily_room_rate: Any | None = None,
 ) -> dict[str, Any]:
-    """Evaluate every bill line item deterministically against policy limits.
-
-    Args:
-        policy_limits: Confirmed policy limits dictionary.
-        bill_items: Confirmed hospital bill line items.
-        matched_clauses: Mapping of item_id -> ranked hybrid search clause dicts.
-        daily_room_rate: Optional explicit daily room tariff; inferred from room_rent
-            line item if omitted.
-
-    Returns:
-        Structured verdict dictionary with itemized traces and exact totals.
-    """
-    sum_insured = _d(policy_limits.get("sum_insured"), "500000")
-    room_cap_raw = policy_limits.get("room_rent_daily_cap")
-    room_cap = _d(room_cap_raw) if room_cap_raw is not None else None
-    icu_cap_raw = policy_limits.get("icu_daily_cap")
-    icu_cap = _d(icu_cap_raw) if icu_cap_raw is not None else None
+    """Evaluate every bill line item deterministically against policy limits."""
+    sum_insured = _parse_decimal(
+        policy_limits.get("sum_insured"),
+        "sum_insured",
+        allow_none=True,
+        min_value=None,
+        strictly_greater_than=Decimal("0"),
+    )
+    room_cap = _parse_decimal(
+        policy_limits.get("room_rent_daily_cap"),
+        "room_rent_daily_cap",
+        allow_none=True,
+        min_value=None,
+        strictly_greater_than=Decimal("0"),
+    )
+    icu_cap = _parse_decimal(
+        policy_limits.get("icu_daily_cap"),
+        "icu_daily_cap",
+        allow_none=True,
+        min_value=None,
+        strictly_greater_than=Decimal("0"),
+    )
     proportionate_applies = bool(policy_limits.get("proportionate_deduction_applies", True))
-    deductible_amount = _d(policy_limits.get("deductible_amount"), "0")
-    copay_pct = _d(policy_limits.get("copay_pct"), "0")
+    deductible_amount = _parse_decimal(
+        policy_limits.get("deductible_amount"),
+        "deductible_amount",
+        default="0",
+        min_value=Decimal("0"),
+    )
+    assert deductible_amount is not None
+    copay_pct = _parse_decimal(
+        policy_limits.get("copay_pct"),
+        "copay_pct",
+        default="0",
+        min_value=Decimal("0"),
+        max_value=Decimal("100"),
+    )
+    assert copay_pct is not None
+
     excluded_categories = {c.lower() for c in policy_limits.get("excluded_categories", [])}
     consumables_rider_active = bool(policy_limits.get("consumables_rider_active", False))
     missing_fields = list(policy_limits.get("missing_fields") or [])
@@ -70,21 +117,42 @@ def evaluate_bill(
         excluded_categories.discard("consumables")
 
     # Infer actual daily room tariff for proportionate deduction ratio
-    inferred_room_rate: Decimal | None = _d(daily_room_rate) if daily_room_rate is not None else None
+    inferred_room_rate = _parse_decimal(
+        daily_room_rate,
+        "daily_room_rate",
+        allow_none=True,
+        min_value=None,
+        strictly_greater_than=Decimal("0"),
+    )
     if inferred_room_rate is None:
         for item in bill_items:
-            if item.get("category") == "room_rent":
-                days = _d(item.get("days") or item.get("quantity") or "1")
-                if days > 0:
-                    inferred_room_rate = _d(item.get("unit_price") or (_d(item["billed_amount"]) / days))
-                    break
+            if (item.get("category") or "").lower() == "room_rent":
+                item_billed = _parse_decimal(
+                    item.get("billed_amount"), "billed_amount", min_value=Decimal("0")
+                )
+                assert item_billed is not None
+                item_days = _parse_decimal(
+                    item.get("days") if item.get("days") is not None else item.get("quantity"),
+                    "days",
+                    default="1",
+                    min_value=None,
+                    strictly_greater_than=Decimal("0"),
+                )
+                assert item_days is not None
+                unit_raw = item.get("unit_price")
+                if unit_raw is not None and unit_raw != "" and Decimal(str(unit_raw)) > 0:
+                    inferred_room_rate = _parse_decimal(
+                        unit_raw, "unit_price", min_value=None, strictly_greater_than=Decimal("0")
+                    )
+                else:
+                    inferred_room_rate = item_billed / item_days
+                break
 
     room_ratio = Decimal("1")
     room_exceeded = False
     if (
         proportionate_applies
         and room_cap is not None
-        and room_cap > 0
         and inferred_room_rate is not None
         and inferred_room_rate > room_cap
     ):
@@ -101,10 +169,28 @@ def evaluate_bill(
         item_id = str(item["id"])
         desc = item.get("description", "Line item")
         category = (item.get("category") or "unknown").lower()
-        billed = _d(item.get("billed_amount"))
+        billed = _parse_decimal(
+            item.get("billed_amount"), f"bill_items[{item_id}].billed_amount", min_value=Decimal("0")
+        )
+        assert billed is not None
+        days = _parse_decimal(
+            item.get("days") if item.get("days") is not None else item.get("quantity"),
+            f"bill_items[{item_id}].days",
+            default="1",
+            min_value=None,
+            strictly_greater_than=Decimal("0"),
+        )
+        assert days is not None
+        unit_price_raw = item.get("unit_price")
+        if unit_price_raw is not None and unit_price_raw != "":
+            unit_price = _parse_decimal(
+                unit_price_raw, f"bill_items[{item_id}].unit_price", min_value=Decimal("0")
+            )
+            assert unit_price is not None
+        else:
+            unit_price = billed / days
+
         total_billed += billed
-        days = _d(item.get("days") or item.get("quantity") or "1")
-        unit_price = _d(item.get("unit_price") or (billed / days if days > 0 else billed))
         room_linked = bool(item.get("room_linked", False))
         clauses = matched_clauses.get(item_id, [])
         top_clause = clauses[0] if clauses else None
@@ -166,7 +252,38 @@ def evaluate_bill(
             continue
 
         # ------------------------------------------------------------------
-        # Rule 2: Exclusions (e.g. non-payable consumables)
+        # Rule 2a: Consumables Waiver Rider Overrides Base Exclusion
+        # ------------------------------------------------------------------
+        if category == "consumables" and consumables_rider_active:
+            eligible_subtotal += billed
+            trace.append(
+                f"Base exclusion {top_clause['clause_code']} (p.{top_clause['page_number']}) "
+                "waived by active Consumables Waiver Rider."
+            )
+            trace.append(f"Eligible: {_fmt_inr(billed)} | Likely cut: ₹0")
+            verdicts.append({
+                "bill_item_id": item_id,
+                "description": desc,
+                "category": category,
+                "billed_amount": _clean_num_str(billed),
+                "covered_amount": _clean_num_str(billed),
+                "cut_amount": "0",
+                "needs_checking_amount": "0",
+                "status": "likely_covered",
+                "rule_applied": "consumables_rider_waiver",
+                "reason_plain": (
+                    f"Covered because your Consumables Waiver Rider overrides the base "
+                    f"non-payable consumables exclusion ({top_clause['clause_code']})."
+                ),
+                "uncertainty_note": None,
+                "confidence": "high",
+                "calculation_trace": trace,
+                "citations": [top_clause],
+            })
+            continue
+
+        # ------------------------------------------------------------------
+        # Rule 2b: Exclusions (e.g. non-payable consumables without rider)
         # ------------------------------------------------------------------
         if category in excluded_categories or top_clause.get("rule_type") == "exclusion":
             covered = Decimal("0")
@@ -213,7 +330,7 @@ def evaluate_bill(
                     "status": "needs_checking",
                     "rule_applied": "missing_room_cap",
                     "reason_plain": "Policy Schedule room rent cap was not provided.",
-                    "uncertainty_note": "Add room rent daily cap in Step 3 Review.",
+                    "uncertainty_note": "Add room rent daily cap in Step 2 Review.",
                     "confidence": "low",
                     "calculation_trace": trace + ["Missing room_rent_daily_cap -> Needs checking."],
                     "citations": [top_clause],
@@ -274,7 +391,7 @@ def evaluate_bill(
                     "status": "needs_checking",
                     "rule_applied": "missing_icu_cap",
                     "reason_plain": "Policy Schedule ICU daily cap was not provided.",
-                    "uncertainty_note": "Add ICU daily cap in Step 3 Review.",
+                    "uncertainty_note": "Add ICU daily cap in Step 2 Review.",
                     "confidence": "low",
                     "calculation_trace": trace + ["Missing icu_daily_cap -> Needs checking."],
                     "citations": [top_clause],
@@ -365,7 +482,6 @@ def evaluate_bill(
             total_cut_pre_claim += cut
             cap_str = _clean_num_str(room_cap or Decimal("0"))
             rate_str = _clean_num_str(inferred_room_rate or Decimal("0"))
-            # Show clean simplified fraction when integer divisible by 1000
             num_i = int((room_cap or Decimal("0")) / 1000) if (room_cap or Decimal("0")) % 1000 == 0 else cap_str
             den_i = int((inferred_room_rate or Decimal("0")) / 1000) if (inferred_room_rate or Decimal("0")) % 1000 == 0 else rate_str
             trace.append(
@@ -436,9 +552,11 @@ def evaluate_bill(
         running -= copay_applied
 
     sum_insured_cut = Decimal("0")
-    if running > sum_insured:
+    if sum_insured is not None and running > sum_insured:
         sum_insured_cut = (running - sum_insured).quantize(TWO_PLACES, rounding=ROUND_HALF_UP)
         running = sum_insured
+    elif sum_insured is None and "sum_insured" not in missing_fields:
+        missing_fields.append("sum_insured")
 
     total_likely_covered = running.quantize(TWO_PLACES, rounding=ROUND_HALF_UP)
     total_likely_cut = (
@@ -460,7 +578,7 @@ def evaluate_bill(
             "amount": _clean_num_str(copay_applied),
             "note": f"{_clean_num_str(copay_pct)}% applied after deductible.",
         })
-    if sum_insured_cut > 0:
+    if sum_insured_cut > 0 and sum_insured is not None:
         claim_adjustments.append({
             "label": "Sum Insured Cap",
             "clause_code": "CL-1.1",
