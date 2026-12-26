@@ -19,6 +19,6 @@ test("formats integer INR amounts cleanly", () => {
 });
 
 test("handles decimal and invalid values safely", () => {
-  assert.equal(formatINR("1234.5"), "₹1,234.5");
+  assert.equal(formatINR("1234.5"), "₹1,234.50");
   assert.equal(formatINR("not-a-number"), "₹0");
 });
