@@ -13,11 +13,14 @@ Supports:
 from __future__ import annotations
 
 import io
+import logging
 import os
 import re
 from typing import Any
 
 from app.core.paths import get_sample_data_dir
+
+logger = logging.getLogger(__name__)
 
 
 MIN_CHARS_PER_PAGE = 40
@@ -34,7 +37,7 @@ def _ocr_image_bytes_with_gemini(image_bytes: bytes, mime_type: str) -> tuple[st
         from google.genai import types  # type: ignore
 
         client = genai.Client(api_key=api_key)
-        model = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+        model = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
         resp = client.models.generate_content(
             model=model,
             contents=[
@@ -54,7 +57,8 @@ def _ocr_image_bytes_with_gemini(image_bytes: bytes, mime_type: str) -> tuple[st
         penalty = min(0.55, illegible_hits * 0.12)
         score = max(0.30, min(0.95, (len(text) / 350.0) - penalty)) if len(text) >= MIN_CHARS_PER_PAGE else 0.25
         return text, round(score, 2)
-    except Exception:
+    except Exception as exc:
+        logger.warning("Gemini Vision OCR failed: %s", exc)
         return None
 
 
