@@ -33,32 +33,36 @@ def _extract_keywords(title: str, text: str) -> list[str]:
     return [tok for tok, _ in counts.most_common(12)]
 
 
+def _has_term(hay: str, terms: tuple[str, ...]) -> bool:
+    return any(re.search(rf"\b{re.escape(term)}\b", hay) for term in terms)
+
+
 def _classify_clause(code: str, title: str, text: str) -> tuple[str, str]:
     hay = f"{code} {title} {text}".lower()
 
-    if any(k in hay for k in ("proportionate deduction", "associated medical expenses", "room-category differential", "room category differential")):
+    if _has_term(hay, ("proportionate deduction", "associated medical expenses", "room-category differential", "room category differential")):
         return "proportionate_deduction", "proportionate"
-    if any(k in hay for k in ("exempt from proportionate", "fixed-mrp", "fixed mrp", "cardiac stent", "intraocular lens", "implant", "prosthes")):
+    if _has_term(hay, ("exempt from proportionate", "fixed-mrp", "fixed mrp", "cardiac stent", "intraocular lens", "implant", "implants", "prosthesis", "prostheses")):
         return "implant", "fixed_exempt"
-    if any(k in hay for k in ("robotic", "modern treatment", "optional rider", "sub-limit annexure", "gene expression", "immunotherapy")):
+    if _has_term(hay, ("robotic", "modern treatment", "modern treatments", "optional rider", "sub-limit annexure", "gene expression", "immunotherapy")):
         return "modern_treatment", "needs_checking"
-    if any(k in hay for k in ("consumable", "non-payable", "non payable", "disposable", "ppe", "gloves", "syringes", "gauze")):
+    if _has_term(hay, ("consumable", "consumables", "non-payable", "non payable", "disposable", "disposables", "ppe", "gloves", "syringes", "gauze")):
         return "consumables", "exclusion"
-    if any(k in hay for k in ("intensive care", "icu", "iccu")):
+    if _has_term(hay, ("intensive care", "icu", "iccu")):
         return "icu", "icu_cap"
-    if any(k in hay for k in ("room rent", "boarding", "daily room limit", "room tariff")):
+    if _has_term(hay, ("room rent", "boarding", "daily room limit", "room tariff")):
         return "room_rent", "room_cap"
-    if "deductible" in hay:
+    if _has_term(hay, ("deductible", "deductibles")):
         return "deductible", "deductible"
-    if any(k in hay for k in ("co-pay", "copay", "co-payment", "copayment")):
+    if _has_term(hay, ("co-pay", "copay", "co-payment", "copayment")):
         return "copay", "copay"
-    if any(k in hay for k in ("sum insured", "aggregate limit")):
+    if _has_term(hay, ("sum insured", "aggregate limit")):
         return "sum_insured", "sum_insured"
-    if any(k in hay for k in ("surgeon", "anaesthetist", "anesthetist", "medical practitioner", "consultant", "operation theatre")):
+    if _has_term(hay, ("surgeon", "anaesthetist", "anesthetist", "medical practitioner", "consultant", "operation theatre")):
         return "professional_fee", "covered"
-    if any(k in hay for k in ("medicine", "pharmacy", "diagnostic", "pathology", "imaging", "blood test", "nursing")):
+    if _has_term(hay, ("medicine", "medicines", "pharmacy", "diagnostic", "diagnostics", "pathology", "imaging", "blood test", "nursing")):
         return "medicines_diagnostics", "covered"
-    if "exclusion" in hay or "excluded" in hay or "not payable" in hay:
+    if _has_term(hay, ("exclusion", "excluded", "not payable")):
         return "unknown", "exclusion"
     return "general", "covered"
 
