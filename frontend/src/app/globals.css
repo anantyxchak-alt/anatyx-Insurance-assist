@@ -1,0 +1,26 @@
+@import "tailwindcss";
+
+:root {
+  --anatyx-navy: #0b1f3a;
+  --anatyx-teal: #0d9488;
+  --anatyx-surface: #f8fafc;
+  --anatyx-border: #e2e8f0;
+}
+
+body {
+  background-color: var(--anatyx-surface);
+  color: #0f172a;
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+}
+
+.font-numeric {
+  font-variant-numeric: tabular-nums;
+}
+
+@media print {
+  header,
+  footer,
+  .no-print {
+    display: none !important;
+  }
+}

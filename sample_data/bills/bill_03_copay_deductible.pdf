@@ -1,0 +1,68 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [6 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>
+endobj
+4 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>
+endobj
+5 0 obj
+<< /Length 1837 >>
+stream
+0.043 0.122 0.227 rg
+0 806 595 36 re f
+1 1 1 rg
+BT /F2 9 Tf 42 818 Td (ANATYX SYNTHETIC DEMO DOCUMENT - NOT A REAL POLICY OR BILL) Tj ET
+0.11 0.15 0.22 rg
+BT /F2 14 Tf 42 774 Td (SUNRISE CARE HOSPITAL \(SYNTHETIC\)) Tj ET
+BT /F1 10 Tf 42 754 Td (ITEMISED IN-PATIENT HOSPITAL BILL \(SYNTHETIC DEMO\)) Tj ET
+0.82 0.86 0.90 RG 0.6 w
+42 740 m 553 740 l S
+BT /F1 10 Tf 42 722 Td (Patient Name: Suresh Menon    |    UHID: UHID-2026-30918) Tj ET
+BT /F1 10 Tf 42 707 Td (Phone: +91 99887 76655    |    PAN: KLMNO9012P) Tj ET
+BT /F1 10 Tf 42 692 Td (Policy No: DEMO-POL-2026-004192) Tj ET
+BT /F1 10 Tf 42 677 Td (Admission: 2026-09-14    |    Discharge: 2026-09-16) Tj ET
+BT /F2 10 Tf 42 662 Td (Primary Room Tariff: Rs. 5000 / day \(2 days\)) Tj ET
+0.82 0.86 0.90 RG 0.6 w
+42 648 m 553 648 l S
+BT /F2 9 Tf 42 630 Td (ITEM DESCRIPTION                                    QTY      RATE       AMOUNT \(Rs.\)) Tj ET
+0.82 0.86 0.90 RG 0.6 w
+42 618 m 553 618 l S
+BT /F1 9 Tf 42 602 Td (Standard Private Room \(2 days x Rs.5,000\)           2      5,000        10,000) Tj ET
+BT /F1 9 Tf 42 586 Td (Orthopaedic Surgeon Fee                             1     50,000        50,000) Tj ET
+BT /F1 9 Tf 42 570 Td (In-Patient Medicines & IV Fluids                    1     15,000        15,000) Tj ET
+BT /F1 9 Tf 42 554 Td (Non-Payable Consumables & Hygiene Kit               1      5,000         5,000) Tj ET
+0.82 0.86 0.90 RG 0.6 w
+42 542 m 553 542 l S
+BT /F2 12 Tf 42 524 Td (TOTAL BILLED AMOUNT: Rs. 80,000) Tj ET
+0.82 0.86 0.90 RG 0.6 w
+42 506 m 553 506 l S
+BT /F1 9 Tf 42 486 Td (NOTE: All names, IDs, phones, PANs, hospitals, and amounts are completely) Tj ET
+BT /F1 9 Tf 42 473 Td (synthetic and generated for Anatyx testing and demonstration.) Tj ET
+0.45 0.50 0.58 rg
+BT /F1 8 Tf 42 28 Td (Synthetic Sample Data for Anatyx Demo   |   Page 1 of 1) Tj ET
+endstream
+endobj
+6 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents 5 0 R >>
+endobj
+xref
+0 7
+0000000000 65535 f 
+0000000015 00000 n 
+0000000064 00000 n 
+0000000121 00000 n 
+0000000218 00000 n 
+0000000320 00000 n 
+0000002209 00000 n 
+trailer
+<< /Size 7 /Root 1 0 R >>
+startxref
+2345
+%%EOF

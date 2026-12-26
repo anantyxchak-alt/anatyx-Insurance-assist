@@ -1,0 +1,553 @@
+{
+  "policy_name": "Arogya Shield Retail Health Plan (Synthetic)",
+  "wording_pdf": "sample_data/policies/arogya_shield_wording.pdf",
+  "schedule_pdf": "sample_data/policies/arogya_shield_schedule.pdf",
+  "scenarios": [
+    {
+      "id": "bill_01_worked_example",
+      "title": "Worked Example: Room Cap + Proportionate Cut",
+      "subtitle": "3 days in Rs.8,000 Deluxe Room (Rs.5,000 cap) + Surgeon + Consumables",
+      "badge": "Classic Case",
+      "filename": "bill_01_worked_example.pdf",
+      "hospital_name": "Apex Care Multispeciality Hospital (Synthetic)",
+      "patient_name": "Rahul Sharma",
+      "patient_phone": "+91 98765 43210",
+      "patient_pan": "ABCDE1234F",
+      "uhid": "UHID-2026-88412",
+      "admission_date": "2026-11-10",
+      "discharge_date": "2026-11-13",
+      "room_days": 3,
+      "daily_room_rate": "8000",
+      "scan_quality_score": 0.96,
+      "policy_limits": {
+        "policy_name": "Arogya Shield Retail Health Plan (Synthetic)",
+        "insurer_name": "SampleCare General Insurance Co. Ltd.",
+        "policy_number": "DEMO-POL-2026-004192",
+        "sum_insured": "500000",
+        "room_rent_daily_cap": "5000",
+        "icu_daily_cap": "10000",
+        "proportionate_deduction_applies": true,
+        "deductible_amount": "0",
+        "copay_pct": "0",
+        "excluded_categories": [
+          "consumables"
+        ],
+        "missing_fields": [],
+        "consumables_rider_active": false
+      },
+      "items": [
+        {
+          "id": "item-1",
+          "source_page": 1,
+          "description": "Deluxe Private Room Rent (3 days x Rs.8,000)",
+          "category": "room_rent",
+          "quantity": "3",
+          "unit_price": "8000",
+          "billed_amount": "24000",
+          "room_linked": false,
+          "days": 3,
+          "ocr_confidence": 0.98
+        },
+        {
+          "id": "item-2",
+          "source_page": 1,
+          "description": "Surgeon Fee (Laparoscopic Procedure)",
+          "category": "professional_fee",
+          "quantity": "1",
+          "unit_price": "40000",
+          "billed_amount": "40000",
+          "room_linked": true,
+          "days": null,
+          "ocr_confidence": 0.96
+        },
+        {
+          "id": "item-3",
+          "source_page": 1,
+          "description": "Hospital Consumables & Disposables",
+          "category": "consumables",
+          "quantity": "1",
+          "unit_price": "6000",
+          "billed_amount": "6000",
+          "room_linked": false,
+          "days": null,
+          "ocr_confidence": 0.95
+        }
+      ],
+      "expected": {
+        "total_billed": "70000",
+        "total_likely_covered": "40000",
+        "total_likely_cut": "30000",
+        "total_needs_checking": "0",
+        "deductible_applied": "0",
+        "copay_applied": "0",
+        "statuses": {
+          "item-1": "likely_not_covered",
+          "item-2": "likely_not_covered",
+          "item-3": "likely_not_covered"
+        },
+        "expected_clauses": {
+          "item-1": "CL-3.1",
+          "item-2": "CL-3.2",
+          "item-3": "CL-5.1"
+        }
+      }
+    },
+    {
+      "id": "bill_02_clean_covered",
+      "title": "Clean Stay: Fully Within Policy Limits",
+      "subtitle": "2 days in Rs.4,500 Twin-Sharing Room \u2014 zero unexpected deductions",
+      "badge": "All Covered",
+      "filename": "bill_02_clean_covered.pdf",
+      "hospital_name": "CityLife General Hospital (Synthetic)",
+      "patient_name": "Ananya Nair",
+      "patient_phone": "+91 91234 56789",
+      "patient_pan": "FGHIJ5678K",
+      "uhid": "UHID-2026-44109",
+      "admission_date": "2026-10-02",
+      "discharge_date": "2026-10-04",
+      "room_days": 2,
+      "daily_room_rate": "4500",
+      "scan_quality_score": 0.98,
+      "policy_limits": {
+        "policy_name": "Arogya Shield Retail Health Plan (Synthetic)",
+        "insurer_name": "SampleCare General Insurance Co. Ltd.",
+        "policy_number": "DEMO-POL-2026-004192",
+        "sum_insured": "500000",
+        "room_rent_daily_cap": "5000",
+        "icu_daily_cap": "10000",
+        "proportionate_deduction_applies": true,
+        "deductible_amount": "0",
+        "copay_pct": "0",
+        "excluded_categories": [
+          "consumables"
+        ],
+        "missing_fields": [],
+        "consumables_rider_active": false
+      },
+      "items": [
+        {
+          "id": "item-1",
+          "source_page": 1,
+          "description": "Twin-Sharing Room Rent (2 days x Rs.4,500)",
+          "category": "room_rent",
+          "quantity": "2",
+          "unit_price": "4500",
+          "billed_amount": "9000",
+          "room_linked": false,
+          "days": 2,
+          "ocr_confidence": 0.99
+        },
+        {
+          "id": "item-2",
+          "source_page": 1,
+          "description": "Surgeon Fee",
+          "category": "professional_fee",
+          "quantity": "1",
+          "unit_price": "30000",
+          "billed_amount": "30000",
+          "room_linked": true,
+          "days": null,
+          "ocr_confidence": 0.97
+        },
+        {
+          "id": "item-3",
+          "source_page": 1,
+          "description": "Anaesthetist Fee",
+          "category": "professional_fee",
+          "quantity": "1",
+          "unit_price": "8000",
+          "billed_amount": "8000",
+          "room_linked": true,
+          "days": null,
+          "ocr_confidence": 0.96
+        },
+        {
+          "id": "item-4",
+          "source_page": 1,
+          "description": "In-Patient Medicines & Pharmacy",
+          "category": "medicines_diagnostics",
+          "quantity": "1",
+          "unit_price": "5000",
+          "billed_amount": "5000",
+          "room_linked": false,
+          "days": null,
+          "ocr_confidence": 0.96
+        },
+        {
+          "id": "item-5",
+          "source_page": 1,
+          "description": "Diagnostic Blood Panel & Imaging",
+          "category": "medicines_diagnostics",
+          "quantity": "1",
+          "unit_price": "3000",
+          "billed_amount": "3000",
+          "room_linked": false,
+          "days": null,
+          "ocr_confidence": 0.95
+        }
+      ],
+      "expected": {
+        "total_billed": "55000",
+        "total_likely_covered": "55000",
+        "total_likely_cut": "0",
+        "total_needs_checking": "0",
+        "deductible_applied": "0",
+        "copay_applied": "0",
+        "statuses": {
+          "item-1": "likely_covered",
+          "item-2": "likely_covered",
+          "item-3": "likely_covered",
+          "item-4": "likely_covered",
+          "item-5": "likely_covered"
+        },
+        "expected_clauses": {
+          "item-1": "CL-3.1",
+          "item-2": "CL-2.1",
+          "item-3": "CL-2.1",
+          "item-4": "CL-2.2",
+          "item-5": "CL-2.2"
+        }
+      }
+    },
+    {
+      "id": "bill_03_copay_deductible",
+      "title": "Deductible + 10% Co-Pay Scenario",
+      "subtitle": "Rs.10,000 aggregate deductible + 10% co-pay + excluded consumables",
+      "badge": "Cost Sharing",
+      "filename": "bill_03_copay_deductible.pdf",
+      "hospital_name": "Sunrise Care Hospital (Synthetic)",
+      "patient_name": "Suresh Menon",
+      "patient_phone": "+91 99887 76655",
+      "patient_pan": "KLMNO9012P",
+      "uhid": "UHID-2026-30918",
+      "admission_date": "2026-09-14",
+      "discharge_date": "2026-09-16",
+      "room_days": 2,
+      "daily_room_rate": "5000",
+      "scan_quality_score": 0.94,
+      "policy_limits": {
+        "policy_name": "Arogya Shield Senior Care Variant (Synthetic)",
+        "insurer_name": "SampleCare General Insurance Co. Ltd.",
+        "policy_number": "DEMO-POL-2026-004192",
+        "sum_insured": "500000",
+        "room_rent_daily_cap": "5000",
+        "icu_daily_cap": "10000",
+        "proportionate_deduction_applies": true,
+        "deductible_amount": "10000",
+        "copay_pct": "10",
+        "excluded_categories": [
+          "consumables"
+        ],
+        "missing_fields": [],
+        "consumables_rider_active": false
+      },
+      "items": [
+        {
+          "id": "item-1",
+          "source_page": 1,
+          "description": "Standard Private Room (2 days x Rs.5,000)",
+          "category": "room_rent",
+          "quantity": "2",
+          "unit_price": "5000",
+          "billed_amount": "10000",
+          "room_linked": false,
+          "days": 2,
+          "ocr_confidence": 0.96
+        },
+        {
+          "id": "item-2",
+          "source_page": 1,
+          "description": "Orthopaedic Surgeon Fee",
+          "category": "professional_fee",
+          "quantity": "1",
+          "unit_price": "50000",
+          "billed_amount": "50000",
+          "room_linked": true,
+          "days": null,
+          "ocr_confidence": 0.95
+        },
+        {
+          "id": "item-3",
+          "source_page": 1,
+          "description": "In-Patient Medicines & IV Fluids",
+          "category": "medicines_diagnostics",
+          "quantity": "1",
+          "unit_price": "15000",
+          "billed_amount": "15000",
+          "room_linked": false,
+          "days": null,
+          "ocr_confidence": 0.94
+        },
+        {
+          "id": "item-4",
+          "source_page": 1,
+          "description": "Non-Payable Consumables & Hygiene Kit",
+          "category": "consumables",
+          "quantity": "1",
+          "unit_price": "5000",
+          "billed_amount": "5000",
+          "room_linked": false,
+          "days": null,
+          "ocr_confidence": 0.93
+        }
+      ],
+      "expected": {
+        "total_billed": "80000",
+        "total_likely_covered": "58500",
+        "total_likely_cut": "21500",
+        "total_needs_checking": "0",
+        "deductible_applied": "10000",
+        "copay_applied": "6500",
+        "statuses": {
+          "item-1": "likely_covered",
+          "item-2": "likely_covered",
+          "item-3": "likely_covered",
+          "item-4": "likely_not_covered"
+        },
+        "expected_clauses": {
+          "item-1": "CL-3.1",
+          "item-2": "CL-2.1",
+          "item-3": "CL-2.2",
+          "item-4": "CL-5.1"
+        }
+      }
+    },
+    {
+      "id": "bill_04_needs_checking",
+      "title": "Ambiguous Bill: Missing Rider & Unclear Clause",
+      "subtitle": "Demonstrates 'Needs Checking' safety \u2014 never guesses when uncertain",
+      "badge": "Needs Checking",
+      "filename": "bill_04_needs_checking.pdf",
+      "hospital_name": "Metro Horizon Medical Centre (Synthetic)",
+      "patient_name": "Priya Verma",
+      "patient_phone": "+91 97654 32109",
+      "patient_pan": "QRSTU3456V",
+      "uhid": "UHID-2026-55201",
+      "admission_date": "2026-11-21",
+      "discharge_date": "2026-11-23",
+      "room_days": 2,
+      "daily_room_rate": "4000",
+      "scan_quality_score": 0.92,
+      "policy_limits": {
+        "policy_name": "Arogya Shield Retail Health Plan (Synthetic)",
+        "insurer_name": "SampleCare General Insurance Co. Ltd.",
+        "policy_number": "DEMO-POL-2026-004192",
+        "sum_insured": "500000",
+        "room_rent_daily_cap": "5000",
+        "icu_daily_cap": "10000",
+        "proportionate_deduction_applies": true,
+        "deductible_amount": "0",
+        "copay_pct": "0",
+        "excluded_categories": [
+          "consumables"
+        ],
+        "missing_fields": [
+          "modern_treatment_rider_annexure",
+          "genomic_assay_endorsement"
+        ],
+        "consumables_rider_active": false
+      },
+      "items": [
+        {
+          "id": "item-1",
+          "source_page": 1,
+          "description": "Twin-Sharing Room (2 days x Rs.4,000)",
+          "category": "room_rent",
+          "quantity": "2",
+          "unit_price": "4000",
+          "billed_amount": "8000",
+          "room_linked": false,
+          "days": 2,
+          "ocr_confidence": 0.96
+        },
+        {
+          "id": "item-2",
+          "source_page": 1,
+          "description": "Specialist Consultation Fee",
+          "category": "professional_fee",
+          "quantity": "1",
+          "unit_price": "4000",
+          "billed_amount": "4000",
+          "room_linked": true,
+          "days": null,
+          "ocr_confidence": 0.95
+        },
+        {
+          "id": "item-3",
+          "source_page": 1,
+          "description": "Robotic-Assisted Procedure Add-on",
+          "category": "modern_treatment",
+          "quantity": "1",
+          "unit_price": "85000",
+          "billed_amount": "85000",
+          "room_linked": false,
+          "days": null,
+          "ocr_confidence": 0.89
+        },
+        {
+          "id": "item-4",
+          "source_page": 1,
+          "description": "Experimental Gene Expression Assay",
+          "category": "unknown",
+          "quantity": "1",
+          "unit_price": "18000",
+          "billed_amount": "18000",
+          "room_linked": false,
+          "days": null,
+          "ocr_confidence": 0.84
+        }
+      ],
+      "expected": {
+        "total_billed": "115000",
+        "total_likely_covered": "12000",
+        "total_likely_cut": "0",
+        "total_needs_checking": "103000",
+        "deductible_applied": "0",
+        "copay_applied": "0",
+        "statuses": {
+          "item-1": "likely_covered",
+          "item-2": "likely_covered",
+          "item-3": "needs_checking",
+          "item-4": "needs_checking"
+        },
+        "expected_clauses": {
+          "item-1": "CL-3.1",
+          "item-2": "CL-2.1",
+          "item-3": "CL-7.1",
+          "item-4": null
+        }
+      }
+    },
+    {
+      "id": "bill_05_mixed_icu_proportionate",
+      "title": "Complex Stay: ICU + Ward + Exempt Implant",
+      "subtitle": "Room & ICU caps + 5/10 proportionate cut + fixed-cost stent kept safe",
+      "badge": "Complex Case",
+      "filename": "bill_05_mixed_icu_proportionate.pdf",
+      "hospital_name": "HeartLine Institute (Synthetic)",
+      "patient_name": "Vikram Rao",
+      "patient_phone": "+91 90123 45678",
+      "patient_pan": "WXYZB7890C",
+      "uhid": "UHID-2026-77310",
+      "admission_date": "2026-12-01",
+      "discharge_date": "2026-12-05",
+      "room_days": 3,
+      "daily_room_rate": "10000",
+      "scan_quality_score": 0.91,
+      "policy_limits": {
+        "policy_name": "Arogya Shield Retail Health Plan (Synthetic)",
+        "insurer_name": "SampleCare General Insurance Co. Ltd.",
+        "policy_number": "DEMO-POL-2026-004192",
+        "sum_insured": "500000",
+        "room_rent_daily_cap": "5000",
+        "icu_daily_cap": "10000",
+        "proportionate_deduction_applies": true,
+        "deductible_amount": "0",
+        "copay_pct": "0",
+        "excluded_categories": [
+          "consumables"
+        ],
+        "missing_fields": [],
+        "consumables_rider_active": false
+      },
+      "items": [
+        {
+          "id": "item-1",
+          "source_page": 1,
+          "description": "Single Private Room (3 days x Rs.10,000)",
+          "category": "room_rent",
+          "quantity": "3",
+          "unit_price": "10000",
+          "billed_amount": "30000",
+          "room_linked": false,
+          "days": 3,
+          "ocr_confidence": 0.95
+        },
+        {
+          "id": "item-2",
+          "source_page": 1,
+          "description": "ICU Bed Charges (1 day x Rs.12,000)",
+          "category": "icu",
+          "quantity": "1",
+          "unit_price": "12000",
+          "billed_amount": "12000",
+          "room_linked": false,
+          "days": 1,
+          "ocr_confidence": 0.94
+        },
+        {
+          "id": "item-3",
+          "source_page": 1,
+          "description": "Cardiothoracic Surgeon Fee",
+          "category": "professional_fee",
+          "quantity": "1",
+          "unit_price": "60000",
+          "billed_amount": "60000",
+          "room_linked": true,
+          "days": null,
+          "ocr_confidence": 0.95
+        },
+        {
+          "id": "item-4",
+          "source_page": 1,
+          "description": "Operation Theatre Charges",
+          "category": "professional_fee",
+          "quantity": "1",
+          "unit_price": "20000",
+          "billed_amount": "20000",
+          "room_linked": true,
+          "days": null,
+          "ocr_confidence": 0.93
+        },
+        {
+          "id": "item-5",
+          "source_page": 1,
+          "description": "Cardiac Stent Implant (Fixed MRP)",
+          "category": "implant",
+          "quantity": "1",
+          "unit_price": "40000",
+          "billed_amount": "40000",
+          "room_linked": false,
+          "days": null,
+          "ocr_confidence": 0.96
+        },
+        {
+          "id": "item-6",
+          "source_page": 1,
+          "description": "PPE Kit, Gloves & Disposable Syringes",
+          "category": "consumables",
+          "quantity": "1",
+          "unit_price": "8000",
+          "billed_amount": "8000",
+          "room_linked": false,
+          "days": null,
+          "ocr_confidence": 0.9
+        }
+      ],
+      "expected": {
+        "total_billed": "170000",
+        "total_likely_covered": "105000",
+        "total_likely_cut": "65000",
+        "total_needs_checking": "0",
+        "deductible_applied": "0",
+        "copay_applied": "0",
+        "statuses": {
+          "item-1": "likely_not_covered",
+          "item-2": "likely_not_covered",
+          "item-3": "likely_not_covered",
+          "item-4": "likely_not_covered",
+          "item-5": "likely_covered",
+          "item-6": "likely_not_covered"
+        },
+        "expected_clauses": {
+          "item-1": "CL-3.1",
+          "item-2": "CL-3.4",
+          "item-3": "CL-3.2",
+          "item-4": "CL-3.2",
+          "item-5": "CL-3.3",
+          "item-6": "CL-5.1"
+        }
+      }
+    }
+  ]
+}

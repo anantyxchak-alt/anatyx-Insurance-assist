@@ -1,0 +1,437 @@
+"use client";
+
+import Link from "next/link";
+import { useParams, useRouter } from "next/navigation";
+import { useEffect, useState } from "react";
+import {
+  AlertTriangle,
+  ArrowLeft,
+  ArrowRight,
+  CheckCircle2,
+  EyeOff,
+  Loader2,
+  Plus,
+  Trash2,
+} from "lucide-react";
+import { getCase, submitCaseReview } from "@/lib/api";
+import type { BillItem, CaseRecord, ItemCategory, PolicyLimits } from "@/lib/types";
+
+const CATEGORIES: { value: ItemCategory; label: string }[] = [
+  { value: "room_rent", label: "Room Rent" },
+  { value: "icu", label: "ICU Bed" },
+  { value: "professional_fee", label: "Doctor / Surgeon / OT" },
+  { value: "medicines_diagnostics", label: "Medicines & Labs" },
+  { value: "implant", label: "Fixed-MRP Implant" },
+  { value: "consumables", label: "Consumables" },
+  { value: "modern_treatment", label: "Modern / Robotic" },
+  { value: "unknown", label: "Unclassified / Check" },
+];
+
+export default function ReviewPage() {
+  const params = useParams<{ id: string }>();
+  const router = useRouter();
+  const caseId = params.id;
+
+  const [record, setRecord] = useState<CaseRecord | null>(null);
+  const [limits, setLimits] = useState<PolicyLimits | null>(null);
+  const [items, setItems] = useState<BillItem[]>([]);
+  const [dailyRoomRate, setDailyRoomRate] = useState<string>("");
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    getCase(caseId)
+      .then((data) => {
+        setRecord(data);
+        setLimits(data.policy_limits);
+        setItems(data.bill_items);
+        setDailyRoomRate(data.daily_room_rate || "");
+      })
+      .catch((e) => setError(e.message))
+      .finally(() => setLoading(false));
+  }, [caseId]);
+
+  function updateItem(idx: number, patch: Partial<BillItem>) {
+    setItems((prev) =>
+      prev.map((item, i) => (i === idx ? { ...item, ...patch } : item))
+    );
+  }
+
+  function addItem() {
+    setItems((prev) => [
+      ...prev,
+      {
+        id: `item-${prev.length + 1}-${Date.now()}`,
+        source_page: 1,
+        description: "New Bill Item",
+        category: "unknown",
+        quantity: "1",
+        unit_price: "0",
+        billed_amount: "0",
+        room_linked: false,
+        days: null,
+        ocr_confidence: 1,
+      },
+    ]);
+  }
+
+  function removeItem(idx: number) {
+    setItems((prev) => prev.filter((_, i) => i !== idx));
+  }
+
+  async function handleConfirmAndRun() {
+    if (!limits) return;
+    setSaving(true);
+    try {
+      await submitCaseReview(caseId, {
+        policy_limits: limits,
+        bill_items: items,
+        daily_room_rate: dailyRoomRate || null,
+        verified_by_user: true,
+      });
+      router.push(`/check/${caseId}/results`);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Failed to save review.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  if (loading) {
+    return (
+      <div className="min-h-[60vh] flex items-center justify-center text-slate-600 text-sm gap-2">
+        <Loader2 className="h-4 w-4 animate-spin" />
+        Loading extracted items...
+      </div>
+    );
+  }
+
+  if (error || !record || !limits) {
+    return (
+      <div className="max-w-xl mx-auto px-4 py-16 text-center space-y-4">
+        <AlertTriangle className="h-8 w-8 text-amber-600 mx-auto" />
+        <p className="text-slate-700 text-sm">{error || "Case not found."}</p>
+        <Link
+          href="/check"
+          className="inline-flex rounded-xl bg-[#0B1F3A] px-4 py-2 text-sm font-semibold text-white"
+        >
+          Back to Upload / Samples
+        </Link>
+      </div>
+    );
+  }
+
+  const piiCount = Object.values(record.pii_redactions || {}).reduce(
+    (a, b) => a + b,
+    0
+  );
+
+  return (
+    <div className="bg-slate-50 py-10">
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-8">
+        {/* Step Header */}
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+          <div>
+            <Link
+              href="/check"
+              className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-500 hover:text-[#0B1F3A] mb-2"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              All Sample Bills
+            </Link>
+            <div className="text-xs font-semibold uppercase tracking-wider text-teal-700">
+              Step 2 of 4 · Human Verification (Confirm or Correct)
+            </div>
+            <h1 className="text-2xl sm:text-3xl font-extrabold text-[#0B1F3A] mt-1">
+              {record.title}
+            </h1>
+            <p className="text-sm text-slate-600 mt-1">
+              Review what was read before our Python rules engine calculates your
+              estimate. Editing any cap or amount updates the final verdicts.
+            </p>
+          </div>
+          <div className="flex items-center gap-2 rounded-xl bg-emerald-50 border border-emerald-200 px-3.5 py-2 text-xs font-semibold text-emerald-800 self-start">
+            <EyeOff className="h-4 w-4 shrink-0" />
+            <span>{piiCount} personal field(s) masked before AI</span>
+          </div>
+        </div>
+
+        {/* Missing Fields Warning */}
+        {limits.missing_fields?.length > 0 && (
+          <div className="rounded-xl bg-amber-50 border border-amber-200 p-4 flex items-start gap-3 text-sm text-amber-950">
+            <AlertTriangle className="h-5 w-5 text-amber-600 shrink-0 mt-0.5" />
+            <div>
+              <div className="font-semibold">
+                Missing Schedule / Rider Annexure Detected
+              </div>
+              <p className="text-xs text-amber-800 mt-1">
+                Items relying on{" "}
+                <span className="font-mono font-semibold">
+                  {limits.missing_fields.join(", ")}
+                </span>{" "}
+                cannot be checked automatically and will be safely marked{" "}
+                <strong>Needs Checking</strong>.
+              </p>
+            </div>
+          </div>
+        )}
+
+        {/* Policy Limits Editor */}
+        <section className="rounded-2xl bg-white border border-slate-200 shadow-sm p-6">
+          <h2 className="text-base font-bold text-[#0B1F3A] mb-4">
+            Extracted Policy Limits ({limits.policy_name})
+          </h2>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 text-sm">
+            <div>
+              <label className="block text-xs font-semibold text-slate-600 mb-1">
+                Sum Insured (₹)
+              </label>
+              <input
+                type="number"
+                value={limits.sum_insured}
+                onChange={(e) => setLimits({ ...limits, sum_insured: e.target.value })}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 font-numeric focus:border-teal-600 outline-none"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-600 mb-1">
+                Room Rent Daily Cap (₹)
+              </label>
+              <input
+                type="number"
+                value={limits.room_rent_daily_cap ?? ""}
+                onChange={(e) =>
+                  setLimits({
+                    ...limits,
+                    room_rent_daily_cap: e.target.value || null,
+                  })
+                }
+                placeholder="Blank = Needs Checking"
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 font-numeric focus:border-teal-600 outline-none"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-600 mb-1">
+                ICU Daily Cap (₹)
+              </label>
+              <input
+                type="number"
+                value={limits.icu_daily_cap ?? ""}
+                onChange={(e) =>
+                  setLimits({
+                    ...limits,
+                    icu_daily_cap: e.target.value || null,
+                  })
+                }
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 font-numeric focus:border-teal-600 outline-none"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-600 mb-1">
+                Actual Daily Room Tariff (₹)
+              </label>
+              <input
+                type="number"
+                value={dailyRoomRate}
+                onChange={(e) => setDailyRoomRate(e.target.value)}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 font-numeric focus:border-teal-600 outline-none"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-600 mb-1">
+                Aggregate Deductible (₹)
+              </label>
+              <input
+                type="number"
+                value={limits.deductible_amount}
+                onChange={(e) =>
+                  setLimits({ ...limits, deductible_amount: e.target.value })
+                }
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 font-numeric focus:border-teal-600 outline-none"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-600 mb-1">
+                Co-Pay (%)
+              </label>
+              <input
+                type="number"
+                min={0}
+                max={100}
+                value={limits.copay_pct}
+                onChange={(e) => setLimits({ ...limits, copay_pct: e.target.value })}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 font-numeric focus:border-teal-600 outline-none"
+              />
+            </div>
+            <label className="flex items-center gap-2.5 text-xs font-medium text-slate-700 pt-5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={limits.proportionate_deduction_applies}
+                onChange={(e) =>
+                  setLimits({
+                    ...limits,
+                    proportionate_deduction_applies: e.target.checked,
+                  })
+                }
+                className="rounded border-slate-300 text-teal-600"
+              />
+              Proportionate deduction applies
+            </label>
+            <label className="flex items-center gap-2.5 text-xs font-medium text-slate-700 pt-5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={limits.consumables_rider_active}
+                onChange={(e) =>
+                  setLimits({
+                    ...limits,
+                    consumables_rider_active: e.target.checked,
+                  })
+                }
+                className="rounded border-slate-300 text-teal-600"
+              />
+              Consumables waiver rider active
+            </label>
+          </div>
+        </section>
+
+        {/* Bill Line Items Editor */}
+        <section className="rounded-2xl bg-white border border-slate-200 shadow-sm overflow-hidden">
+          <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
+            <h2 className="text-base font-bold text-[#0B1F3A]">
+              Extracted Bill Line Items ({items.length})
+            </h2>
+            <button
+              type="button"
+              onClick={addItem}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Add Line Item
+            </button>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 uppercase tracking-wider">
+                <tr>
+                  <th className="px-4 py-3 font-semibold">Description</th>
+                  <th className="px-4 py-3 font-semibold">Category</th>
+                  <th className="px-4 py-3 font-semibold">Billed (₹)</th>
+                  <th className="px-4 py-3 font-semibold">Room-Linked?</th>
+                  <th className="px-4 py-3 font-semibold">Confidence</th>
+                  <th className="px-4 py-3" />
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {items.map((item, idx) => (
+                  <tr key={item.id} className="hover:bg-slate-50/70">
+                    <td className="px-4 py-3 min-w-[240px]">
+                      <input
+                        value={item.description}
+                        onChange={(e) =>
+                          updateItem(idx, { description: e.target.value })
+                        }
+                        className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs focus:border-teal-600 outline-none"
+                      />
+                    </td>
+                    <td className="px-4 py-3">
+                      <select
+                        value={item.category}
+                        onChange={(e) =>
+                          updateItem(idx, {
+                            category: e.target.value as ItemCategory,
+                          })
+                        }
+                        className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs bg-white focus:border-teal-600 outline-none"
+                      >
+                        {CATEGORIES.map((c) => (
+                          <option key={c.value} value={c.value}>
+                            {c.label}
+                          </option>
+                        ))}
+                      </select>
+                    </td>
+                    <td className="px-4 py-3 w-32">
+                      <input
+                        type="number"
+                        value={item.billed_amount}
+                        onChange={(e) =>
+                          updateItem(idx, { billed_amount: e.target.value })
+                        }
+                        className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-numeric focus:border-teal-600 outline-none"
+                      />
+                    </td>
+                    <td className="px-4 py-3">
+                      <input
+                        type="checkbox"
+                        checked={item.room_linked}
+                        onChange={(e) =>
+                          updateItem(idx, { room_linked: e.target.checked })
+                        }
+                        className="rounded border-slate-300 text-teal-600"
+                      />
+                    </td>
+                    <td className="px-4 py-3">
+                      <span
+                        className={`inline-flex px-2 py-0.5 rounded-full text-[11px] font-semibold ${
+                          item.ocr_confidence >= 0.9
+                            ? "bg-emerald-50 text-emerald-700"
+                            : "bg-amber-50 text-amber-800"
+                        }`}
+                      >
+                        {Math.round(item.ocr_confidence * 100)}%
+                      </span>
+                    </td>
+                    <td className="px-4 py-3 text-right">
+                      <button
+                        type="button"
+                        onClick={() => removeItem(idx)}
+                        className="p-1.5 text-slate-400 hover:text-rose-600"
+                        aria-label="Remove item"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        {/* Submit */}
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 rounded-2xl bg-[#0B1F3A] text-white p-6">
+          <div className="flex items-start gap-3">
+            <CheckCircle2 className="h-5 w-5 text-teal-400 shrink-0 mt-0.5" />
+            <div className="text-sm">
+              <div className="font-semibold">
+                Ready to match policy clauses &amp; compute estimates
+              </div>
+              <div className="text-xs text-slate-300 mt-0.5">
+                Calculations run deterministically in Python — never guessed by an AI.
+              </div>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={handleConfirmAndRun}
+            disabled={saving}
+            className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#0D9488] px-6 py-3 text-sm font-semibold text-white hover:bg-teal-600 disabled:opacity-60 shrink-0"
+          >
+            {saving ? (
+              <>
+                <Loader2 className="h-4 w-4 animate-spin" />
+                Calculating...
+              </>
+            ) : (
+              <>
+                Confirm &amp; See Coverage
+                <ArrowRight className="h-4 w-4" />
+              </>
+            )}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,210 @@
+[
+  {
+    "clause_code": "CL-1.1",
+    "title": "Scope of Policy & Definitions",
+    "page_number": 1,
+    "category": "general",
+    "rule_type": "info",
+    "keywords": [
+      "policy",
+      "insured",
+      "hospitalisation",
+      "sum insured",
+      "schedule",
+      "in-patient"
+    ],
+    "text": "This Arogya Shield Retail Health Insurance Policy (Synthetic Demo Edition) indemnifies reasonable and customary medical expenses incurred by the Insured Person during medically necessary in-patient hospitalisation exceeding 24 consecutive hours, subject to the Sum Insured, sub-limits, deductibles, co-payments, riders, and exclusions stated in the Policy Schedule."
+  },
+  {
+    "clause_code": "CL-2.1",
+    "title": "In-Patient Medical Practitioner & Surgical Fees",
+    "page_number": 2,
+    "category": "professional_fee",
+    "rule_type": "covered",
+    "keywords": [
+      "surgeon",
+      "doctor",
+      "specialist",
+      "consultation",
+      "anaesthetist",
+      "ot",
+      "operation theatre",
+      "physician"
+    ],
+    "text": "We cover fees charged by qualified Medical Practitioners, Surgeons, Anaesthetists, Consultants, and Operation Theatre charges directly linked to an admissible in-patient surgical or medical procedure. Where the Insured occupies a room above the eligible Room Rent limit, associated charges under this clause are subject to proportionate deduction under Clause CL-3.2."
+  },
+  {
+    "clause_code": "CL-2.2",
+    "title": "In-Patient Medicines, Diagnostics & Nursing",
+    "page_number": 2,
+    "category": "medicines_diagnostics",
+    "rule_type": "covered",
+    "keywords": [
+      "medicine",
+      "pharmacy",
+      "drugs",
+      "diagnostic",
+      "blood",
+      "lab",
+      "imaging",
+      "x-ray",
+      "nursing"
+    ],
+    "text": "Reasonable expenses for prescribed in-patient medicines, pharmacy drugs, diagnostic tests, pathology, blood tests, imaging, and routine nursing care incurred during admissible hospitalisation are covered up to the remaining Sum Insured, excluding items listed in Non-Payable Consumables (Clause CL-5.1)."
+  },
+  {
+    "clause_code": "CL-3.1",
+    "title": "Room Rent Daily Cap",
+    "page_number": 3,
+    "category": "room_rent",
+    "rule_type": "room_cap",
+    "keywords": [
+      "room rent",
+      "room",
+      "bed",
+      "deluxe",
+      "private",
+      "twin-sharing",
+      "ward",
+      "daily cap",
+      "nursing"
+    ],
+    "text": "Room Rent (including boarding and routine room nursing charges) is capped at the daily limit specified in the Policy Schedule (Rs.5,000 per day under the Base Plan). Any room tariff charged above this daily cap shall be borne by the Insured Person."
+  },
+  {
+    "clause_code": "CL-3.2",
+    "title": "Proportionate Deduction for Higher Room Category",
+    "page_number": 3,
+    "category": "proportionate_deduction",
+    "rule_type": "proportionate",
+    "keywords": [
+      "proportionate",
+      "deduction",
+      "surgeon",
+      "ot",
+      "operation theatre",
+      "anaesthetist",
+      "associated charges",
+      "higher room"
+    ],
+    "text": "If the Insured Person occupies a room whose daily tariff exceeds the eligible Room Rent limit in Clause CL-3.1, all associated medical expenses billed at room-category differential rates (including Surgeon fees, Anaesthetist fees, Specialist visits, and Operation Theatre charges) shall be payable strictly in the ratio of (Eligible Room Rent Limit / Actual Daily Room Rent Billed)."
+  },
+  {
+    "clause_code": "CL-3.3",
+    "title": "Items Exempt from Proportionate Deduction",
+    "page_number": 3,
+    "category": "implant",
+    "rule_type": "fixed_exempt",
+    "keywords": [
+      "implant",
+      "stent",
+      "cardiac stent",
+      "prosthesis",
+      "fixed cost",
+      "mrp",
+      "exempt",
+      "pharmacy"
+    ],
+    "text": "No proportionate deduction under Clause CL-3.2 shall be applied to fixed-MRP medical implants (such as cardiac stents, intraocular lenses, and orthopaedic prostheses), pharmacy medicines, or diagnostics billed at uniform non-room-linked hospital rates."
+  },
+  {
+    "clause_code": "CL-3.4",
+    "title": "Intensive Care Unit (ICU) Daily Limit",
+    "page_number": 4,
+    "category": "icu",
+    "rule_type": "icu_cap",
+    "keywords": [
+      "icu",
+      "intensive care",
+      "ccu",
+      "iccu",
+      "critical care",
+      "bed"
+    ],
+    "text": "Intensive Care Unit (ICU) or Intensive Cardiac Care Unit (ICCU) bed charges are capped at Rs.10,000 per day as specified in the Policy Schedule. Charges exceeding this daily ICU limit shall be deducted from the admissible claim amount."
+  },
+  {
+    "clause_code": "CL-4.1",
+    "title": "Annual Aggregate Deductible",
+    "page_number": 4,
+    "category": "deductible",
+    "rule_type": "deductible",
+    "keywords": [
+      "deductible",
+      "threshold",
+      "aggregate",
+      "out-of-pocket"
+    ],
+    "text": "Where a Deductible amount is opted in the Policy Schedule, the Insured Person must bear the deductible amount from the admissible claim subtotal before insurer liability begins. The deductible applies after exclusions, room caps, and proportionate deductions."
+  },
+  {
+    "clause_code": "CL-4.2",
+    "title": "Co-Payment Percentage",
+    "page_number": 4,
+    "category": "copay",
+    "rule_type": "copay",
+    "keywords": [
+      "co-pay",
+      "copay",
+      "co-payment",
+      "percentage",
+      "cost sharing",
+      "senior"
+    ],
+    "text": "Where a Co-Payment percentage is stated on the Policy Schedule (for example, 10% on optional Senior Care plans), the Insured Person shall bear that percentage of the net admissible claim amount after deducting exclusions, sub-limits, and any applicable deductible."
+  },
+  {
+    "clause_code": "CL-5.1",
+    "title": "Exclusion: Non-Payable Consumables & Disposables",
+    "page_number": 5,
+    "category": "consumables",
+    "rule_type": "exclusion",
+    "keywords": [
+      "consumables",
+      "disposables",
+      "ppe",
+      "gloves",
+      "syringes",
+      "cotton",
+      "gauze",
+      "non-payable",
+      "exclusion",
+      "kit"
+    ],
+    "text": "Non-payable administrative items and single-use consumables (including PPE kits, examination gloves, disposable syringes, bandages, cotton, hygiene kits, admission files, and housekeeping supplies) are excluded from base coverage unless an explicit Consumables Waiver Rider is active on the Policy Schedule."
+  },
+  {
+    "clause_code": "CL-7.1",
+    "title": "Modern & Robotic-Assisted Treatments (Subject to Rider)",
+    "page_number": 6,
+    "category": "modern_treatment",
+    "rule_type": "needs_checking",
+    "keywords": [
+      "robotic",
+      "robotic-assisted",
+      "cyberknife",
+      "modern treatment",
+      "balloon sinuplasty",
+      "rider",
+      "sub-limit"
+    ],
+    "text": "Robotic-assisted surgeries and specified modern treatments are admissible only up to the sub-limit listed in the optional Modern Treatment Rider or Policy Schedule annexure. If the relevant rider or annexure is not provided, coverage cannot be confirmed automatically."
+  },
+  {
+    "clause_code": "CL-8.1",
+    "title": "Grievance Redressal & Escalation Reference",
+    "page_number": 6,
+    "category": "escalation",
+    "rule_type": "info",
+    "keywords": [
+      "grievance",
+      "appeal",
+      "ombudsman",
+      "bima bharosa",
+      "complaint",
+      "dispute",
+      "settlement"
+    ],
+    "text": "If the Insured Person disputes a deduction or claim settlement, they may submit a written query or appeal citing the disputed item, bill copy, and relevant policy clause to the insurer's Grievance Redressal Officer. (Current regulatory timelines and eligibility for Bima Bharosa and the Insurance Ombudsman must be verified separately before escalation.)"
+  }
+]
