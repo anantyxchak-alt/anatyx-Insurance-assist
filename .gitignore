@@ -6,6 +6,10 @@ venv/
 *.egg-info/
 .pytest_cache/
 backend/.local_data/
+backend/coverage.xml
+
+# SonarQube
+.scannerwork/
 
 # Node / Next.js
 frontend/node_modules/
