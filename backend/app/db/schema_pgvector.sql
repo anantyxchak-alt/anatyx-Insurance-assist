@@ -27,7 +27,10 @@ CREATE TABLE IF NOT EXISTS cases (
     admission_date TEXT,
     discharge_date TEXT,
     daily_room_rate TEXT,
+    printed_total TEXT,
+    diagnosis TEXT,
     verified_by_user BOOLEAN NOT NULL DEFAULT FALSE,
+    clauses_confirmed BOOLEAN NOT NULL DEFAULT FALSE,
     clause_source TEXT NOT NULL DEFAULT 'demo_policy_only',
     clause_source_message TEXT,
     pii_redactions_json TEXT NOT NULL DEFAULT '{}',
@@ -35,6 +38,7 @@ CREATE TABLE IF NOT EXISTS cases (
     quality_gate_json TEXT,
     evaluation_json TEXT,
     letter_json TEXT,
+    expires_at TIMESTAMPTZ DEFAULT (NOW() + INTERVAL '7 days'),
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
@@ -57,9 +61,11 @@ CREATE TABLE IF NOT EXISTS policy_clauses (
     title TEXT NOT NULL,
     category TEXT NOT NULL,
     rule_type TEXT NOT NULL,
+    tag TEXT NOT NULL DEFAULT 'other',
     page_number INTEGER NOT NULL DEFAULT 1,
     raw_text TEXT NOT NULL,
     keywords_json TEXT NOT NULL DEFAULT '[]',
+    confirmed_by_user BOOLEAN NOT NULL DEFAULT FALSE,
     embedding vector(768),
     fts_vector tsvector GENERATED ALWAYS AS (
         to_tsvector('english', coalesce(clause_code, '') || ' ' || coalesce(title, '') || ' ' || coalesce(raw_text, ''))

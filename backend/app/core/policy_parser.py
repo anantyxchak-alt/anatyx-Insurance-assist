@@ -1,8 +1,10 @@
-"""Deterministic Policy Wording Clause Parser.
+"""Deterministic Policy Wording Clause Parser & Tagger.
 
-Parses uploaded policy wording PDF text into structured clauses with page
-numbers, category hints, rule types, and search keywords so the hybrid clause
-search runs against the user's actual policy rather than only the demo policy.
+Splits uploaded policy wording PDF text into structured clauses with page
+numbers, category, tag/rule_type (`cap`, `exclusion`, `copay`, `sub_limit`,
+`waiting_period`, `pre_existing`, `package_rate`, `proportionate`,
+`fixed_exempt`, `covered`, `needs_checking`), and keywords so the user can
+review and confirm every clause before running the rules engine.
 """
 
 from __future__ import annotations
@@ -40,6 +42,15 @@ def _has_term(hay: str, terms: tuple[str, ...]) -> bool:
 def _classify_clause(code: str, title: str, text: str) -> tuple[str, str]:
     hay = f"{code} {title} {text}".lower()
 
+    if _has_term(hay, ("pre-existing", "pre existing", "ped")):
+        return "pre_existing", "pre_existing"
+    if _has_term(hay, ("waiting period", "waiting periods", "initial waiting")):
+        return "waiting_period", "waiting_period"
+    if _has_term(hay, ("package rate", "package rates", "agreed package")):
+        return "package_rate", "package_rate"
+    if _has_term(hay, ("sub-limit", "sublimit", "sub limit", "cataract", "knee replacement", "disease-wise", "disease wise")):
+        if not _has_term(hay, ("robotic", "modern treatment", "modern treatments", "optional rider")):
+            return "sub_limit", "sub_limit"
     if _has_term(hay, ("proportionate deduction", "associated medical expenses", "room-category differential", "room category differential")):
         return "proportionate_deduction", "proportionate"
     if _has_term(hay, ("exempt from proportionate", "fixed-mrp", "fixed mrp", "cardiac stent", "intraocular lens", "implant", "implants", "prosthesis", "prostheses")):
@@ -67,12 +78,28 @@ def _classify_clause(code: str, title: str, text: str) -> tuple[str, str]:
     return "general", "covered"
 
 
-def parse_policy_wording_into_clauses(pages_text: list[str]) -> list[dict[str, Any]]:
-    """Extract structured policy clauses from page-indexed PDF text.
+def _human_tag(rule_type: str) -> str:
+    tag_map = {
+        "room_cap": "cap",
+        "icu_cap": "cap",
+        "exclusion": "exclusion",
+        "copay": "co-pay",
+        "deductible": "deductible",
+        "sub_limit": "sub-limit",
+        "waiting_period": "waiting_period",
+        "pre_existing": "pre_existing",
+        "package_rate": "package_rate",
+        "proportionate": "proportionate",
+        "fixed_exempt": "exempt",
+        "needs_checking": "needs_checking",
+        "sum_insured": "cap",
+        "covered": "covered",
+    }
+    return tag_map.get(rule_type, "other")
 
-    Returns an empty list if no recognizable clause headers are found so callers
-    can explicitly tell the user rather than fabricating clauses.
-    """
+
+def parse_policy_wording_into_clauses(pages_text: list[str]) -> list[dict[str, Any]]:
+    """Extract structured, tagged policy clauses from page-indexed PDF text."""
     clauses: list[dict[str, Any]] = []
     current: dict[str, Any] | None = None
 
@@ -88,9 +115,11 @@ def parse_policy_wording_into_clauses(pages_text: list[str]) -> list[dict[str, A
                 "title": current["title"],
                 "category": category,
                 "rule_type": rule_type,
+                "tag": _human_tag(rule_type),
                 "page_number": current["page_number"],
                 "text": body,
                 "keywords": _extract_keywords(current["title"], body),
+                "confirmed_by_user": False,
             })
         current = None
 
@@ -119,7 +148,6 @@ def parse_policy_wording_into_clauses(pages_text: list[str]) -> list[dict[str, A
 
     _flush()
 
-    # Deduplicate clause codes while preserving order
     seen: set[str] = set()
     unique: list[dict[str, Any]] = []
     for c in clauses:

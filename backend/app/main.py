@@ -2,30 +2,50 @@
 
 Routes:
 - GET    /api/health
+- GET    /api/languages
 - POST   /api/auth/register
 - POST   /api/auth/login
 - POST   /api/auth/logout
 - GET    /api/auth/me
 - GET    /api/samples
-- POST   /api/samples/{sample_id}/load   (auth required)
-- GET    /api/cases                      (auth required; lists own cases)
-- POST   /api/cases                      (auth required; upload docs + consent + scan gate + PII mask + policy clause parse)
-- GET    /api/cases/{case_id}            (auth + ownership required)
-- PUT    /api/cases/{case_id}/review     (auth + ownership required; human confirm -> rules engine)
-- GET    /api/cases/{case_id}/results    (auth + ownership required)
-- POST   /api/cases/{case_id}/letter     (auth + ownership required)
-- DELETE /api/cases/{case_id}            (auth + ownership required; cascading Delete Data)
-- POST   /api/pii/preview                (live PII redaction tester)
-- POST   /api/pilots                     (Hospital, Agent, Employer pilot inquiries)
+- POST   /api/samples/{sample_id}/load         (auth required)
+- POST   /api/estimate/pre-admission           (pre-admission room comparison)
+- GET    /api/cases                            (auth required; lists own cases)
+- POST   /api/cases                            (auth required; upload bill photo/PDF + policy wording/schedule)
+- GET    /api/cases/{case_id}                  (auth + ownership required)
+- PUT    /api/cases/{case_id}/clauses          (auth + ownership required; confirm/re-tag parsed clauses)
+- PUT    /api/cases/{case_id}/review           (auth + ownership required; total check + clause gate + rules engine)
+- GET    /api/cases/{case_id}/results?lang=    (auth + ownership required; regional languages)
+- POST   /api/cases/{case_id}/settlement       (auth + ownership required; JSON deduction comparison)
+- POST   /api/cases/{case_id}/settlement/upload (auth + ownership required; CSV deduction sheet upload)
+- POST   /api/cases/{case_id}/letter           (auth + ownership required)
+- DELETE /api/cases/{case_id}                  (auth + ownership required; cascading Delete Data)
+- POST   /api/admin/purge-expired              (auth required; triggers retention purge)
+- POST   /api/pii/preview                      (live PII redaction tester)
+- POST   /api/pilots                           (Hospital, Agent, Employer pilot inquiries)
 """
 
 from __future__ import annotations
 
+import logging
 import os
+from contextlib import asynccontextmanager
+from decimal import Decimal
 from typing import Any
 
-from fastapi import Depends, FastAPI, File, Form, HTTPException, Response, UploadFile, status
+from fastapi import (
+    Depends,
+    FastAPI,
+    File,
+    Form,
+    HTTPException,
+    Query,
+    Response,
+    UploadFile,
+    status,
+)
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from app.core.auth import (
     SESSION_COOKIE_NAME,
@@ -36,37 +56,75 @@ from app.core.auth import (
     verify_password,
 )
 from app.core.clause_search import match_clauses_for_bill
+from app.core.crypto import encryption_enabled
 from app.core.gemini_client import (
     extract_bill_items_with_gemini,
     extract_policy_limits_with_gemini,
     gemini_enabled,
 )
+from app.core.i18n import SUPPORTED_LANGUAGES, localize_evaluation, normalize_lang
 from app.core.letter_generator import generate_letter
-from app.core.ocr_pipeline import check_scan_quality, extract_text_from_pdf
+from app.core.ocr_pipeline import (
+    LOW_OCR_CONFIDENCE_THRESHOLD,
+    check_scan_quality,
+    extract_text_from_document,
+)
 from app.core.pii_masker import mask_pii
 from app.core.policy_parser import parse_policy_wording_into_clauses
-from app.core.rules_engine import evaluate_bill
+from app.core.rate_limit import RateLimitMiddleware
+from app.core.rules_engine import check_printed_total, evaluate_bill
+from app.core.settlement_comparator import compare_settlement, parse_deduction_csv
 from app.db.store import store
 from app.models.schemas import (
     AuthResponse,
     LetterRequest,
     LoginRequest,
+    ParsedClauseIn,
     PiiPreviewRequest,
     PilotInquiryRequest,
+    PreAdmissionRequest,
     RegisterRequest,
     ReviewSubmitRequest,
+    SettlementCompareRequest,
     UserOut,
 )
+
+logger = logging.getLogger(__name__)
+
+# Optional Sentry error monitoring
+_SENTRY_DSN = os.getenv("SENTRY_DSN", "").strip()
+if _SENTRY_DSN:
+    try:
+        import sentry_sdk  # type: ignore
+
+        sentry_sdk.init(
+            dsn=_SENTRY_DSN,
+            environment=os.getenv("ENV", "development"),
+            traces_sample_rate=float(os.getenv("SENTRY_TRACES_SAMPLE_RATE", "0.1")),
+            send_default_pii=False,
+        )
+    except ImportError:
+        logger.warning("SENTRY_DSN set, but sentry-sdk is not installed.")
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    purged = store.purge_expired_cases()
+    if purged:
+        logger.info("Retention purge removed %d expired case(s) on startup.", purged)
+    yield
 
 
 app = FastAPI(
     title="Anatyx Insurance Bill Coverage Assistant API",
-    version="0.2.0",
+    version="0.3.0",
     description=(
-        "API for checking hospital bills against health insurance policies "
-        "with deterministic Python math, policy clause parsing, mandatory PII masking, "
-        "authentication, and relational SQL persistence."
+        "API for checking hospital bills against health insurance policies with "
+        "deterministic Python math, OCR, policy clause confirmation, printed-total "
+        "verification, pre-admission room comparison, regional languages, settlement "
+        "comparison, PII masking, encryption at rest, auth, rate limits, and SQL persistence."
     ),
+    lifespan=lifespan,
 )
 
 allowed_origins = [
@@ -75,6 +133,7 @@ allowed_origins = [
     if o.strip()
 ]
 
+app.add_middleware(RateLimitMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=allowed_origins,
@@ -82,6 +141,15 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.exception_handler(Exception)
+async def _unhandled_error_handler(_request, exc: Exception):
+    logger.exception("Unhandled server error: %s", exc)
+    return JSONResponse(
+        status_code=500,
+        content={"detail": "An unexpected internal error occurred. Please try again."},
+    )
 
 
 def _set_session_cookie(response: Response, token: str) -> None:
@@ -106,11 +174,29 @@ def _get_owned_case_or_404(case_id: str, user: dict[str, Any]) -> dict[str, Any]
     return record
 
 
-def _evaluate_and_save(case_id: str, case_record: dict[str, Any]) -> dict[str, Any]:
+def _evaluate_and_save(
+    case_id: str,
+    case_record: dict[str, Any],
+    *,
+    strict_printed_total: bool = True,
+) -> dict[str, Any]:
     limits = case_record["policy_limits"]
     items = case_record["bill_items"]
     daily_rate = case_record.get("daily_room_rate")
+    diagnosis = case_record.get("diagnosis")
+    printed_total = case_record.get("printed_total") if strict_printed_total else None
     clauses = store.get_case_clauses(case_id)
+
+    total_check = check_printed_total(items, printed_total)
+    if strict_printed_total and total_check["checked"] and not total_check["matched"]:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "total_mismatch",
+                "message": total_check["message"],
+                "total_check": total_check,
+            },
+        )
 
     matched = match_clauses_for_bill(
         bill_items=items,
@@ -124,6 +210,8 @@ def _evaluate_and_save(case_id: str, case_record: dict[str, Any]) -> dict[str, A
             bill_items=items,
             matched_clauses=matched,
             daily_room_rate=daily_rate,
+            diagnosis=diagnosis,
+            printed_total=printed_total,
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -137,7 +225,7 @@ def _evaluate_and_save(case_id: str, case_record: dict[str, Any]) -> dict[str, A
 
 
 # ----------------------------------------------------------------------
-# Health & Auth
+# Health, Languages & Auth
 # ----------------------------------------------------------------------
 @app.get("/api/health")
 def health() -> dict[str, Any]:
@@ -145,16 +233,22 @@ def health() -> dict[str, Any]:
         "status": "ok",
         "service": "anatyx-backend",
         "db_backend": store.backend,
+        "encryption_at_rest": encryption_enabled(),
+        "sentry_enabled": bool(_SENTRY_DSN),
         "gemini_live": gemini_enabled(),
         "clause_count": len(store.list_clauses()),
         "sample_count": len(store.list_scenarios()),
     }
 
 
+@app.get("/api/languages")
+def list_languages() -> list[dict[str, str]]:
+    return SUPPORTED_LANGUAGES
+
+
 @app.post("/api/auth/register", response_model=AuthResponse, status_code=status.HTTP_201_CREATED)
 def register(payload: RegisterRequest, response: Response) -> AuthResponse:
-    existing = store.get_user_by_email(payload.email)
-    if existing:
+    if store.get_user_by_email(payload.email):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="An account with this email already exists.",
@@ -195,7 +289,88 @@ def me(user: dict[str, Any] = Depends(get_current_user)) -> UserOut:
 
 
 # ----------------------------------------------------------------------
-# Samples (read-only metadata public; loading into a case requires auth)
+# Pre-Admission Estimate & Room Category Comparison (runs exact backend rules)
+# ----------------------------------------------------------------------
+@app.post("/api/estimate/pre-admission")
+def pre_admission_estimate(payload: PreAdmissionRequest) -> dict[str, Any]:
+    """Compare expected out-of-pocket cost across room categories before admission."""
+    limits = payload.policy_limits.model_dump()
+    clauses = store.list_clauses()
+    lang = normalize_lang(payload.language)
+
+    surgeon = Decimal(payload.surgeon_fee)
+    anaesthetist = Decimal(payload.anaesthetist_fee)
+    ot = Decimal(payload.ot_charges)
+    meds = Decimal(payload.medicines_diagnostics)
+    implant = Decimal(payload.implant_cost)
+    consumables = Decimal(payload.consumables_cost)
+
+    comparisons: list[dict[str, Any]] = []
+    for opt in payload.room_options:
+        rate = Decimal(opt.daily_rate)
+        room_total = rate * payload.stay_days
+        items: list[dict[str, Any]] = [
+            {
+                "id": "room-1",
+                "description": f"{opt.label} ({payload.stay_days} day(s) x ₹{opt.daily_rate})",
+                "category": "room_rent",
+                "quantity": str(payload.stay_days),
+                "unit_price": opt.daily_rate,
+                "billed_amount": str(room_total),
+                "room_linked": False,
+                "days": payload.stay_days,
+            }
+        ]
+        if surgeon > 0:
+            items.append({"id": "surg-1", "description": "Surgeon Fee", "category": "professional_fee", "quantity": "1", "unit_price": payload.surgeon_fee, "billed_amount": payload.surgeon_fee, "room_linked": True})
+        if anaesthetist > 0:
+            items.append({"id": "anes-1", "description": "Anaesthetist Fee", "category": "professional_fee", "quantity": "1", "unit_price": payload.anaesthetist_fee, "billed_amount": payload.anaesthetist_fee, "room_linked": True})
+        if ot > 0:
+            items.append({"id": "ot-1", "description": "Operation Theatre Charges", "category": "professional_fee", "quantity": "1", "unit_price": payload.ot_charges, "billed_amount": payload.ot_charges, "room_linked": True})
+        if meds > 0:
+            items.append({"id": "med-1", "description": "Medicines & Diagnostics", "category": "medicines_diagnostics", "quantity": "1", "unit_price": payload.medicines_diagnostics, "billed_amount": payload.medicines_diagnostics, "room_linked": False})
+        if implant > 0:
+            items.append({"id": "imp-1", "description": "Fixed-MRP Medical Implant", "category": "implant", "quantity": "1", "unit_price": payload.implant_cost, "billed_amount": payload.implant_cost, "room_linked": False})
+        if consumables > 0:
+            items.append({"id": "con-1", "description": "Hospital Consumables & Disposables", "category": "consumables", "quantity": "1", "unit_price": payload.consumables_cost, "billed_amount": payload.consumables_cost, "room_linked": False})
+
+        matched = match_clauses_for_bill(items, clauses, limits, float(rate))
+        ev = evaluate_bill(
+            limits,
+            items,
+            matched,
+            opt.daily_rate,
+            diagnosis=payload.diagnosis,
+        )
+        localized = localize_evaluation(ev, lang)
+        s = localized["summary"]
+        comparisons.append({
+            "room_label": opt.label,
+            "daily_rate": opt.daily_rate,
+            "stay_days": payload.stay_days,
+            "total_billed": s["total_billed"],
+            "likely_covered": s["total_likely_covered"],
+            "out_of_pocket": s["total_likely_cut"],
+            "needs_checking": s["total_needs_checking"],
+            "proportionate_cut_triggered": s["room_proportion_applied"],
+            "room_daily_cap": s["room_daily_cap"],
+            "claim_adjustments": localized["claim_adjustments"],
+            "verdicts": localized["verdicts"],
+            "disclaimer": localized["disclaimer"],
+        })
+
+    # Lowest out-of-pocket option
+    best = min(comparisons, key=lambda c: Decimal(c["out_of_pocket"])) if comparisons else None
+    return {
+        "language": lang,
+        "recommended_room": best["room_label"] if best else None,
+        "lowest_out_of_pocket": best["out_of_pocket"] if best else "0",
+        "comparisons": comparisons,
+    }
+
+
+# ----------------------------------------------------------------------
+# Samples
 # ----------------------------------------------------------------------
 @app.get("/api/samples")
 def list_samples() -> list[dict[str, Any]]:
@@ -245,9 +420,12 @@ def load_sample_case(
             "admission_date": scenario["admission_date"],
             "discharge_date": scenario["discharge_date"],
             "daily_room_rate": scenario["daily_room_rate"],
+            "printed_total": scenario["expected"]["total_billed"],
+            "diagnosis": scenario.get("diagnosis"),
             "policy_limits": dict(scenario["policy_limits"]),
             "bill_items": [dict(i) for i in scenario["items"]],
             "verified_by_user": False,
+            "clauses_confirmed": True,
             "clause_source": "demo_policy_only",
             "clause_source_message": (
                 "Synthetic demo bill evaluated against the Arogya Shield demo policy."
@@ -257,6 +435,7 @@ def load_sample_case(
             "quality_gate": {
                 "readable": True,
                 "quality_score": scenario["scan_quality_score"],
+                "low_confidence_threshold": LOW_OCR_CONFIDENCE_THRESHOLD,
                 "message": "Synthetic demo bill verified and ready for review.",
             },
             "evaluation": None,
@@ -270,7 +449,7 @@ def load_sample_case(
 
 
 # ----------------------------------------------------------------------
-# Cases (auth + ownership enforced)
+# Cases (auth + ownership + clause confirm + total check + OCR)
 # ----------------------------------------------------------------------
 @app.get("/api/cases")
 def list_my_cases(user: dict[str, Any] = Depends(get_current_user)) -> list[dict[str, Any]]:
@@ -294,14 +473,18 @@ async def create_uploaded_case(
     if not hospital_bill:
         raise HTTPException(
             status_code=400,
-            detail="Please upload an itemised hospital bill PDF or image.",
+            detail="Please upload an itemised hospital bill PDF or photo.",
         )
 
     bill_bytes = await hospital_bill.read()
     if len(bill_bytes) > 15 * 1024 * 1024:
         raise HTTPException(status_code=413, detail="File size exceeds 15 MB limit.")
 
-    pages, quality, engine = extract_text_from_pdf(bill_bytes)
+    pages, quality, engine = extract_text_from_document(
+        bill_bytes,
+        filename=hospital_bill.filename or "hospital_bill.pdf",
+        content_type=hospital_bill.content_type or "application/pdf",
+    )
     if simulate_blurry_scan:
         quality = 0.25
     quality_gate = check_scan_quality(quality, pages)
@@ -331,15 +514,15 @@ async def create_uploaded_case(
     if not items:
         raise HTTPException(
             status_code=422,
-            detail=(
-                "No bill line items could be extracted from the uploaded document. "
-                "Please upload a clearer itemised bill PDF."
-            ),
+            detail="No bill line items could be extracted. Please upload a clearer itemised bill.",
         )
     for idx, item in enumerate(items, start=1):
         item.setdefault("id", f"item-{idx}")
         item.setdefault("source_page", 1)
-        item.setdefault("ocr_confidence", 0.85)
+        item.setdefault("ocr_confidence", 0.75 if "ocr" in engine else 0.90)
+
+    printed_total = bill_extract.get("printed_total")
+    total_check = check_printed_total(items, printed_total)
 
     documents: list[dict[str, Any]] = [
         {
@@ -351,14 +534,17 @@ async def create_uploaded_case(
         }
     ]
 
-    # Parse uploaded policy wording into structured clauses if provided
     custom_clauses: list[dict[str, Any]] = []
     missing_fields: list[str] = []
     if policy_wording:
         wording_bytes = await policy_wording.read()
         if len(wording_bytes) > 15 * 1024 * 1024:
             raise HTTPException(status_code=413, detail="Policy wording exceeds 15 MB limit.")
-        wording_pages, wording_quality, _ = extract_text_from_pdf(wording_bytes)
+        wording_pages, wording_quality, _ = extract_text_from_document(
+            wording_bytes,
+            filename=policy_wording.filename or "policy_wording.pdf",
+            content_type=policy_wording.content_type or "application/pdf",
+        )
         custom_clauses = parse_policy_wording_into_clauses(wording_pages)
         documents.append(
             {
@@ -372,13 +558,14 @@ async def create_uploaded_case(
         if custom_clauses:
             clause_source = "uploaded_policy"
             clause_source_message = (
-                f"Parsed {len(custom_clauses)} clause(s) from your uploaded policy wording PDF."
+                f"Parsed {len(custom_clauses)} clause(s) from your policy wording. "
+                "Please review and confirm their tags before calculating."
             )
         else:
             clause_source = "demo_policy_only"
             clause_source_message = (
                 "No structured clause headers were detected in the uploaded policy wording PDF. "
-                "Only the Arogya Shield demo policy clauses are supported as fallback — review verdicts carefully."
+                "Only the Arogya Shield demo policy clauses are supported as fallback."
             )
             missing_fields.append("policy_wording_unparsed")
     else:
@@ -389,12 +576,12 @@ async def create_uploaded_case(
             "clauses are supported until you upload a policy wording PDF."
         )
 
-    # Extract policy schedule limits without inventing default rupee caps
     limits_dict: dict[str, Any] = {
         "policy_name": "Uploaded Policy (Confirm limits in Step 2)",
         "insurer_name": "Insurer / TPA",
         "policy_number": "PENDING-REVIEW",
         "sum_insured": None,
+        "remaining_sum_insured": None,
         "room_rent_daily_cap": None,
         "icu_daily_cap": None,
         "proportionate_deduction_applies": True,
@@ -402,6 +589,12 @@ async def create_uploaded_case(
         "copay_pct": "0",
         "excluded_categories": ["consumables"],
         "consumables_rider_active": False,
+        "policy_tenure_months": None,
+        "ped_waiting_months": None,
+        "pre_existing_conditions": [],
+        "waiting_periods": [],
+        "disease_sublimits": [],
+        "package_rates": [],
         "missing_fields": [],
     }
     if not policy_schedule:
@@ -410,7 +603,11 @@ async def create_uploaded_case(
         sched_bytes = await policy_schedule.read()
         if len(sched_bytes) > 15 * 1024 * 1024:
             raise HTTPException(status_code=413, detail="Policy schedule exceeds 15 MB limit.")
-        sched_pages, sched_quality, _ = extract_text_from_pdf(sched_bytes)
+        sched_pages, sched_quality, _ = extract_text_from_document(
+            sched_bytes,
+            filename=policy_schedule.filename or "policy_schedule.pdf",
+            content_type=policy_schedule.content_type or "application/pdf",
+        )
         documents.append(
             {
                 "doc_type": "policy_schedule",
@@ -429,6 +626,10 @@ async def create_uploaded_case(
         set(limits_dict.get("missing_fields", []) + missing_fields)
     )
 
+    low_conf_items = [
+        i["id"] for i in items if float(i.get("ocr_confidence", 1.0)) < LOW_OCR_CONFIDENCE_THRESHOLD
+    ]
+
     redaction = mask_pii(raw_bill_text)
     record = store.create_case(
         {
@@ -441,14 +642,22 @@ async def create_uploaded_case(
             "patient_name": "[Redacted Patient]",
             "uhid": "[Redacted UHID]",
             "daily_room_rate": bill_extract.get("daily_room_rate"),
+            "printed_total": str(printed_total) if printed_total is not None else None,
+            "diagnosis": bill_extract.get("diagnosis"),
             "policy_limits": limits_dict,
             "bill_items": items,
             "verified_by_user": False,
+            "clauses_confirmed": not bool(custom_clauses),
             "clause_source": clause_source,
             "clause_source_message": clause_source_message,
             "pii_redactions": redaction.counts_by_type,
             "masked_sample_preview": redaction.masked_text[:600],
-            "quality_gate": {**quality_gate, "engine": engine},
+            "quality_gate": {
+                **quality_gate,
+                "engine": engine,
+                "low_confidence_item_ids": low_conf_items,
+                "total_check": total_check,
+            },
             "evaluation": None,
             "letter": None,
         },
@@ -466,22 +675,79 @@ def get_case(
     return _get_owned_case_or_404(case_id, user)
 
 
+@app.put("/api/cases/{case_id}/clauses")
+def confirm_case_clauses(
+    case_id: str,
+    clauses: list[ParsedClauseIn],
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    _get_owned_case_or_404(case_id, user)
+    clause_dicts = [{**c.model_dump(), "confirmed_by_user": True} for c in clauses]
+    store.replace_case_clauses(case_id, clause_dicts, confirmed=True)
+    updated = store.get_case(case_id)
+    assert updated is not None
+    return {
+        "case_id": case_id,
+        "clauses_confirmed": True,
+        "parsed_clause_count": updated["parsed_clause_count"],
+        "parsed_clauses": updated["parsed_clauses"],
+    }
+
+
 @app.put("/api/cases/{case_id}/review")
 def submit_review(
     case_id: str,
     payload: ReviewSubmitRequest,
     user: dict[str, Any] = Depends(get_current_user),
 ) -> dict[str, Any]:
-    _get_owned_case_or_404(case_id, user)
+    existing = _get_owned_case_or_404(case_id, user)
+
+    if payload.clauses is not None:
+        clause_dicts = [
+            {**c.model_dump(), "confirmed_by_user": payload.clauses_confirmed}
+            for c in payload.clauses
+        ]
+        store.replace_case_clauses(case_id, clause_dicts, confirmed=payload.clauses_confirmed)
+        existing = store.get_case(case_id)
+        assert existing is not None
+
+    # Require explicit confirmation when custom parsed clauses exist
+    if existing.get("parsed_clause_count", 0) > 0 and not (
+        payload.clauses_confirmed or existing.get("clauses_confirmed")
+    ):
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "clauses_unconfirmed",
+                "message": "Please review and confirm the parsed policy clauses before calculating results.",
+            },
+        )
 
     limits = payload.policy_limits.model_dump()
     items = [item.model_dump() for item in payload.bill_items]
+    effective_printed_total = (
+        payload.printed_total if payload.printed_total is not None else existing.get("printed_total")
+    )
+
+    total_check = check_printed_total(items, effective_printed_total)
+    if total_check["checked"] and not total_check["matched"]:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "total_mismatch",
+                "message": total_check["message"],
+                "total_check": total_check,
+            },
+        )
+
     store.update_case(
         case_id,
         {
             "policy_limits": limits,
             "bill_items": items,
             "daily_room_rate": payload.daily_room_rate,
+            "printed_total": effective_printed_total,
+            "diagnosis": payload.diagnosis if payload.diagnosis is not None else existing.get("diagnosis"),
             "verified_by_user": payload.verified_by_user,
         },
         event="reviewed_by_user",
@@ -493,6 +759,7 @@ def submit_review(
         "case_id": case_id,
         "status": "completed",
         "verified_by_user": payload.verified_by_user,
+        "clauses_confirmed": updated.get("clauses_confirmed", True),
         "clause_source": updated.get("clause_source"),
         "clause_source_message": updated.get("clause_source_message"),
         "evaluation": evaluation,
@@ -502,6 +769,7 @@ def submit_review(
 @app.get("/api/cases/{case_id}/results")
 def get_results(
     case_id: str,
+    lang: str = Query(default="en"),
     user: dict[str, Any] = Depends(get_current_user),
 ) -> dict[str, Any]:
     record = _get_owned_case_or_404(case_id, user)
@@ -509,6 +777,7 @@ def get_results(
         _evaluate_and_save(case_id, record)
         record = store.get_case(case_id)
         assert record is not None
+    localized_eval = localize_evaluation(record["evaluation"], lang)
     return {
         "case_id": record["id"],
         "title": record.get("title"),
@@ -517,10 +786,49 @@ def get_results(
         "verified_by_user": record.get("verified_by_user", False),
         "clause_source": record.get("clause_source"),
         "clause_source_message": record.get("clause_source_message"),
+        "language": localized_eval["language"],
         "pii_redactions": record.get("pii_redactions", {}),
         "policy_limits": record.get("policy_limits", {}),
-        "evaluation": record["evaluation"],
+        "evaluation": localized_eval,
     }
+
+
+@app.post("/api/cases/{case_id}/settlement")
+def compare_case_settlement(
+    case_id: str,
+    payload: SettlementCompareRequest,
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    record = _get_owned_case_or_404(case_id, user)
+    if not record.get("evaluation"):
+        _evaluate_and_save(case_id, record)
+        record = store.get_case(case_id)
+        assert record is not None
+    try:
+        return compare_settlement(record["evaluation"], [r.model_dump() for r in payload.rows])
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.post("/api/cases/{case_id}/settlement/upload")
+async def compare_case_settlement_csv(
+    case_id: str,
+    deduction_sheet: UploadFile = File(...),
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    record = _get_owned_case_or_404(case_id, user)
+    if not record.get("evaluation"):
+        _evaluate_and_save(case_id, record)
+        record = store.get_case(case_id)
+        assert record is not None
+    raw = await deduction_sheet.read()
+    if len(raw) > 5 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="Deduction sheet exceeds 5 MB limit.")
+    try:
+        rows = parse_deduction_csv(raw.decode("utf-8", errors="replace"))
+        return compare_settlement(record["evaluation"], rows)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @app.post("/api/cases/{case_id}/letter")
@@ -563,6 +871,11 @@ def delete_case(
         "case_id": case_id,
         "message": "Your case data, extracted items, verdicts, and drafts were permanently deleted.",
     }
+
+
+@app.post("/api/admin/purge-expired")
+def purge_expired(_user: dict[str, Any] = Depends(get_current_user)) -> dict[str, int]:
+    return {"purged": store.purge_expired_cases()}
 
 
 # ----------------------------------------------------------------------

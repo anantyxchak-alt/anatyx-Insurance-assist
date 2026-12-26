@@ -14,7 +14,31 @@ import {
   Trash2,
 } from "lucide-react";
 import { ApiError, getCase, submitCaseReview } from "@/lib/api";
-import type { BillItem, CaseRecord, ItemCategory, PolicyLimits } from "@/lib/types";
+import type {
+  BillItem,
+  CaseRecord,
+  ClauseRuleType,
+  ItemCategory,
+  ParsedClause,
+  PolicyLimits,
+} from "@/lib/types";
+
+const CLAUSE_TAGS: { value: ClauseRuleType; label: string }[] = [
+  { value: "room_cap", label: "Cap (Room Rent)" },
+  { value: "icu_cap", label: "Cap (ICU)" },
+  { value: "proportionate", label: "Proportionate Deduction" },
+  { value: "fixed_exempt", label: "Exempt Implant" },
+  { value: "exclusion", label: "Exclusion" },
+  { value: "sub_limit", label: "Sub-Limit" },
+  { value: "waiting_period", label: "Waiting Period" },
+  { value: "pre_existing", label: "Pre-Existing (PED)" },
+  { value: "package_rate", label: "Package Rate" },
+  { value: "deductible", label: "Deductible" },
+  { value: "copay", label: "Co-Pay" },
+  { value: "sum_insured", label: "Sum Insured Cap" },
+  { value: "covered", label: "Covered" },
+  { value: "needs_checking", label: "Needs Checking" },
+];
 
 const CATEGORIES: { value: ItemCategory; label: string }[] = [
   { value: "room_rent", label: "Room Rent" },
@@ -35,7 +59,11 @@ export default function ReviewPage() {
   const [record, setRecord] = useState<CaseRecord | null>(null);
   const [limits, setLimits] = useState<PolicyLimits | null>(null);
   const [items, setItems] = useState<BillItem[]>([]);
+  const [clauses, setClauses] = useState<ParsedClause[]>([]);
+  const [clausesConfirmed, setClausesConfirmed] = useState(true);
   const [dailyRoomRate, setDailyRoomRate] = useState<string>("");
+  const [printedTotal, setPrintedTotal] = useState<string>("");
+  const [diagnosis, setDiagnosis] = useState<string>("");
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -46,7 +74,13 @@ export default function ReviewPage() {
         setRecord(data);
         setLimits(data.policy_limits);
         setItems(data.bill_items);
+        setClauses(data.parsed_clauses || []);
+        setClausesConfirmed(
+          (data.parsed_clauses || []).length === 0 ? true : Boolean(data.clauses_confirmed)
+        );
         setDailyRoomRate(data.daily_room_rate || "");
+        setPrintedTotal(data.printed_total || "");
+        setDiagnosis(data.diagnosis || "");
       })
       .catch((e) => {
         if (e instanceof ApiError && e.status === 401) {
@@ -57,6 +91,12 @@ export default function ReviewPage() {
       })
       .finally(() => setLoading(false));
   }, [caseId, router]);
+
+  function updateClauseTag(idx: number, rule_type: ClauseRuleType) {
+    setClauses((prev) =>
+      prev.map((c, i) => (i === idx ? { ...c, rule_type, tag: rule_type } : c))
+    );
+  }
 
   function updateItem(idx: number, patch: Partial<BillItem>) {
     setItems((prev) =>
@@ -86,8 +126,23 @@ export default function ReviewPage() {
     setItems((prev) => prev.filter((_, i) => i !== idx));
   }
 
+  const itemsSum = items.reduce((acc, it) => acc + (Number(it.billed_amount) || 0), 0);
+  const printedNum = printedTotal.trim() !== "" ? Number(printedTotal) : null;
+  const totalMismatch = printedNum !== null && Math.abs(itemsSum - printedNum) > 0.01;
+  const lowConfCount = items.filter((i) => i.ocr_confidence < 0.8).length;
+
   async function handleConfirmAndRun() {
     if (!limits) return;
+    if (totalMismatch) {
+      setError(
+        `Extracted items sum to ₹${itemsSum.toLocaleString("en-IN")}, which does not match printed total ₹${(printedNum || 0).toLocaleString("en-IN")}. Fix the items or printed total first.`
+      );
+      return;
+    }
+    if (clauses.length > 0 && !clausesConfirmed) {
+      setError("Please review and confirm the parsed policy clauses before calculating.");
+      return;
+    }
     setError(null);
     setSaving(true);
     try {
@@ -95,7 +150,11 @@ export default function ReviewPage() {
         policy_limits: limits,
         bill_items: items,
         daily_room_rate: dailyRoomRate || null,
+        printed_total: printedTotal.trim() !== "" ? printedTotal : null,
+        diagnosis: diagnosis.trim() !== "" ? diagnosis : null,
         verified_by_user: true,
+        clauses: clauses.length > 0 ? clauses : undefined,
+        clauses_confirmed: clausesConfirmed,
       });
       router.push(`/check/${caseId}/results`);
     } catch (e) {
@@ -327,8 +386,121 @@ export default function ReviewPage() {
               />
               Consumables waiver rider active
             </label>
+            <div>
+              <label className="block text-xs font-semibold text-slate-600 mb-1">
+                Bill Printed Grand Total (₹)
+              </label>
+              <input
+                type="number"
+                min={0}
+                step="0.01"
+                value={printedTotal}
+                onChange={(e) => setPrintedTotal(e.target.value)}
+                placeholder="Cross-checks extracted sum"
+                className={`w-full rounded-lg border px-3 py-2 font-numeric outline-none ${
+                  totalMismatch
+                    ? "border-rose-400 bg-rose-50"
+                    : "border-slate-300 focus:border-teal-600"
+                }`}
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-600 mb-1">
+                Diagnosis / Procedure (optional)
+              </label>
+              <input
+                value={diagnosis}
+                onChange={(e) => setDiagnosis(e.target.value)}
+                placeholder="e.g. Cataract, Hernia"
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 focus:border-teal-600 outline-none"
+              />
+            </div>
           </div>
+          {totalMismatch && (
+            <div className="mt-4 rounded-xl bg-rose-50 border border-rose-200 px-4 py-2.5 text-xs text-rose-800 flex items-center gap-2">
+              <AlertTriangle className="h-4 w-4 shrink-0" />
+              <span>
+                <strong>Total mismatch (blocked):</strong> line items sum to ₹
+                {itemsSum.toLocaleString("en-IN")} vs printed total ₹
+                {(printedNum || 0).toLocaleString("en-IN")}. Fix amounts before
+                calculating.
+              </span>
+            </div>
+          )}
         </section>
+
+        {/* Parsed Policy Clauses Confirmation */}
+        {clauses.length > 0 && (
+          <section className="rounded-2xl bg-white border border-slate-200 shadow-sm overflow-hidden">
+            <div className="px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-base font-bold text-[#0B1F3A]">
+                  Parsed Policy Clauses ({clauses.length}) — Confirm Tags
+                </h2>
+                <p className="text-xs text-slate-500">
+                  Review and adjust the auto-tag for each clause extracted from your policy wording.
+                </p>
+              </div>
+              <label className="flex items-center gap-2 text-xs font-semibold text-[#0B1F3A] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={clausesConfirmed}
+                  onChange={(e) => setClausesConfirmed(e.target.checked)}
+                  className="rounded border-slate-300 text-teal-600"
+                />
+                I confirm these parsed clauses
+              </label>
+            </div>
+            <div className="overflow-x-auto max-h-80">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 uppercase tracking-wider sticky top-0">
+                  <tr>
+                    <th className="px-4 py-2.5">Code</th>
+                    <th className="px-4 py-2.5">Title &amp; Excerpt</th>
+                    <th className="px-4 py-2.5">Tag</th>
+                    <th className="px-4 py-2.5">Page</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {clauses.map((c, idx) => (
+                    <tr key={`${c.clause_code}-${idx}`}>
+                      <td className="px-4 py-2.5 font-mono font-semibold text-teal-800 whitespace-nowrap">
+                        {c.clause_code}
+                      </td>
+                      <td className="px-4 py-2.5 max-w-lg">
+                        <div className="font-semibold text-[#0B1F3A]">{c.title}</div>
+                        <div className="text-[11px] text-slate-500 line-clamp-2">{c.text}</div>
+                      </td>
+                      <td className="px-4 py-2.5 whitespace-nowrap">
+                        <select
+                          value={c.rule_type}
+                          onChange={(e) => updateClauseTag(idx, e.target.value as ClauseRuleType)}
+                          className="rounded-lg border border-slate-200 px-2 py-1 text-xs bg-white"
+                        >
+                          {CLAUSE_TAGS.map((t) => (
+                            <option key={t.value} value={t.value}>
+                              {t.label}
+                            </option>
+                          ))}
+                        </select>
+                      </td>
+                      <td className="px-4 py-2.5 text-slate-500">p.{c.page_number}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        )}
+
+        {lowConfCount > 0 && (
+          <div className="rounded-xl bg-amber-50 border border-amber-200 px-4 py-3 text-xs text-amber-900 flex items-center gap-2">
+            <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0" />
+            <span>
+              <strong>{lowConfCount} line item(s)</strong> had low OCR confidence (&lt; 80%) and are highlighted in amber below — please double-check them.
+            </span>
+          </div>
+        )}
 
         {/* Bill Line Items Editor */}
         <section className="rounded-2xl bg-white border border-slate-200 shadow-sm overflow-hidden">
@@ -359,7 +531,14 @@ export default function ReviewPage() {
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {items.map((item, idx) => (
-                  <tr key={item.id} className="hover:bg-slate-50/70">
+                  <tr
+                    key={item.id}
+                    className={
+                      item.ocr_confidence < 0.8
+                        ? "bg-amber-50/70 hover:bg-amber-50"
+                        : "hover:bg-slate-50/70"
+                    }
+                  >
                     <td className="px-4 py-3 min-w-[240px]">
                       <input
                         value={item.description}

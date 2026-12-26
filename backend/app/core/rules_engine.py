@@ -2,8 +2,9 @@
 
 CRITICAL DESIGN RULE:
 AI NEVER computes rupees. Every cap, proportionate deduction, exclusion,
-deductible, co-pay, and sum-insured limit runs here with exact Decimal math
-and returns a full step-by-step calculation_trace for UI transparency.
+disease-wise sub-limit, waiting period, pre-existing condition (PED) period,
+package rate, deductible, co-pay, and remaining sum insured runs here with exact
+Decimal math and returns a full step-by-step calculation_trace.
 """
 
 from __future__ import annotations
@@ -13,6 +14,7 @@ from typing import Any
 
 
 TWO_PLACES = Decimal("0.01")
+TOTAL_TOLERANCE = Decimal("0.01")
 
 
 def _parse_decimal(
@@ -50,7 +52,6 @@ def _parse_decimal(
 
 
 def _fmt_inr(amount: Decimal) -> str:
-    """Format Decimal as clean INR string without trailing .00."""
     q = amount.quantize(TWO_PLACES, rounding=ROUND_HALF_UP)
     if q == q.to_integral_value():
         return f"₹{int(q):,}"
@@ -64,13 +65,67 @@ def _clean_num_str(amount: Decimal) -> str:
     return format(q, "f")
 
 
+def check_printed_total(
+    bill_items: list[dict[str, Any]],
+    printed_total: Any | None,
+) -> dict[str, Any]:
+    """Compare sum of extracted line items against the bill's printed total."""
+    items_sum = sum(
+        (
+            _parse_decimal(i.get("billed_amount"), "billed_amount", min_value=Decimal("0")) or Decimal("0")
+            for i in bill_items
+        ),
+        Decimal("0"),
+    ).quantize(TWO_PLACES, rounding=ROUND_HALF_UP)
+
+    parsed_printed = _parse_decimal(
+        printed_total, "printed_total", allow_none=True, min_value=Decimal("0")
+    )
+    if parsed_printed is None:
+        return {
+            "checked": False,
+            "matched": True,
+            "items_sum": _clean_num_str(items_sum),
+            "printed_total": None,
+            "difference": "0",
+            "message": "No printed total provided; add one in Review to cross-check extraction.",
+        }
+
+    printed_q = parsed_printed.quantize(TWO_PLACES, rounding=ROUND_HALF_UP)
+    diff = (items_sum - printed_q).quantize(TWO_PLACES, rounding=ROUND_HALF_UP)
+    matched = abs(diff) <= TOTAL_TOLERANCE
+    return {
+        "checked": True,
+        "matched": matched,
+        "items_sum": _clean_num_str(items_sum),
+        "printed_total": _clean_num_str(printed_q),
+        "difference": _clean_num_str(diff),
+        "message": (
+            f"Bill total verified: line items sum to {_fmt_inr(items_sum)} matching printed total {_fmt_inr(printed_q)}."
+            if matched
+            else (
+                f"Total mismatch: extracted items sum to {_fmt_inr(items_sum)}, "
+                f"but the bill's printed total is {_fmt_inr(printed_q)} "
+                f"(difference: {_fmt_inr(abs(diff))}). Correct the items or printed total before calculating."
+            )
+        ),
+    }
+
+
 def evaluate_bill(
     policy_limits: dict[str, Any],
     bill_items: list[dict[str, Any]],
     matched_clauses: dict[str, list[dict[str, Any]]],
     daily_room_rate: Any | None = None,
+    *,
+    diagnosis: str | None = None,
+    printed_total: Any | None = None,
 ) -> dict[str, Any]:
     """Evaluate every bill line item deterministically against policy limits."""
+    total_check = check_printed_total(bill_items, printed_total)
+    if total_check["checked"] and not total_check["matched"]:
+        raise ValueError(total_check["message"])
+
     sum_insured = _parse_decimal(
         policy_limits.get("sum_insured"),
         "sum_insured",
@@ -78,6 +133,14 @@ def evaluate_bill(
         min_value=None,
         strictly_greater_than=Decimal("0"),
     )
+    remaining_si_raw = policy_limits.get("remaining_sum_insured")
+    if remaining_si_raw is not None and remaining_si_raw != "":
+        effective_si = _parse_decimal(
+            remaining_si_raw, "remaining_sum_insured", min_value=Decimal("0")
+        )
+    else:
+        effective_si = sum_insured
+
     room_cap = _parse_decimal(
         policy_limits.get("room_rent_daily_cap"),
         "room_rent_daily_cap",
@@ -113,10 +176,32 @@ def evaluate_bill(
     consumables_rider_active = bool(policy_limits.get("consumables_rider_active", False))
     missing_fields = list(policy_limits.get("missing_fields") or [])
 
+    # Extended policy rules
+    policy_tenure_months = _parse_decimal(
+        policy_limits.get("policy_tenure_months"),
+        "policy_tenure_months",
+        allow_none=True,
+        min_value=Decimal("0"),
+    )
+    ped_waiting_months = _parse_decimal(
+        policy_limits.get("ped_waiting_months"),
+        "ped_waiting_months",
+        allow_none=True,
+        min_value=Decimal("0"),
+    )
+    pre_existing_conditions = [
+        str(c).strip().lower()
+        for c in (policy_limits.get("pre_existing_conditions") or [])
+        if str(c).strip()
+    ]
+    waiting_periods = list(policy_limits.get("waiting_periods") or [])
+    disease_sublimits = list(policy_limits.get("disease_sublimits") or [])
+    package_rates = list(policy_limits.get("package_rates") or [])
+
     if consumables_rider_active:
         excluded_categories.discard("consumables")
 
-    # Infer actual daily room tariff for proportionate deduction ratio
+    # Infer actual daily room tariff
     inferred_room_rate = _parse_decimal(
         daily_room_rate,
         "daily_room_rate",
@@ -159,6 +244,36 @@ def evaluate_bill(
         room_ratio = room_cap / inferred_room_rate
         room_exceeded = True
 
+    diag_hay = (diagnosis or "").strip().lower()
+
+    # Check claim-wide PED / waiting period triggers once from diagnosis
+    active_ped_hit: str | None = None
+    if (
+        pre_existing_conditions
+        and ped_waiting_months is not None
+        and policy_tenure_months is not None
+        and policy_tenure_months < ped_waiting_months
+        and diag_hay
+    ):
+        for cond in pre_existing_conditions:
+            if cond in diag_hay:
+                active_ped_hit = cond
+                break
+
+    active_waiting_hit: dict[str, Any] | None = None
+    for wp in waiting_periods:
+        cond = str(wp.get("condition", "")).strip().lower()
+        req = _parse_decimal(wp.get("months_required"), "waiting_periods.months_required", default="0", min_value=Decimal("0"))
+        elapsed_raw = wp.get("months_elapsed")
+        elapsed = (
+            _parse_decimal(elapsed_raw, "waiting_periods.months_elapsed", default="0", min_value=Decimal("0"))
+            if elapsed_raw is not None
+            else policy_tenure_months
+        )
+        if cond and req is not None and elapsed is not None and elapsed < req and cond in diag_hay:
+            active_waiting_hit = {"condition": cond, "months_required": int(req), "months_elapsed": int(elapsed)}
+            break
+
     verdicts: list[dict[str, Any]] = []
     total_billed = Decimal("0")
     eligible_subtotal = Decimal("0")
@@ -195,6 +310,107 @@ def evaluate_bill(
         clauses = matched_clauses.get(item_id, [])
         top_clause = clauses[0] if clauses else None
         trace: list[str] = [f"Billed amount: {_fmt_inr(billed)}"]
+        item_hay = f"{desc} {diag_hay}".lower()
+
+        # ------------------------------------------------------------------
+        # Gate 0: Pre-Existing Condition (PED) Waiting Period
+        # ------------------------------------------------------------------
+        item_ped = active_ped_hit
+        if (
+            item_ped is None
+            and pre_existing_conditions
+            and ped_waiting_months is not None
+            and policy_tenure_months is not None
+            and policy_tenure_months < ped_waiting_months
+        ):
+            item_ped = next((c for c in pre_existing_conditions if c in desc.lower()), None)
+
+        if item_ped and ped_waiting_months is not None and policy_tenure_months is not None:
+            total_cut_pre_claim += billed
+            cite = top_clause or {
+                "clause_code": "PED-WAIT",
+                "title": "Pre-Existing Condition Waiting Period",
+                "category": "pre_existing",
+                "rule_type": "pre_existing",
+                "page_number": 1,
+                "text": f"Pre-existing condition ({item_ped}) requires {int(ped_waiting_months)} months waiting period.",
+            }
+            trace.append(
+                f"Declared PED '{item_ped}': {int(policy_tenure_months)} of {int(ped_waiting_months)} month(s) completed."
+            )
+            verdicts.append({
+                "bill_item_id": item_id,
+                "description": desc,
+                "category": category,
+                "billed_amount": _clean_num_str(billed),
+                "covered_amount": "0",
+                "cut_amount": _clean_num_str(billed),
+                "needs_checking_amount": "0",
+                "status": "likely_not_covered",
+                "rule_applied": "ped_waiting_period",
+                "reason_plain": (
+                    f"Pre-existing condition '{item_ped}' is still inside its "
+                    f"{int(ped_waiting_months)}-month waiting period "
+                    f"({int(policy_tenure_months)} month(s) elapsed)."
+                ),
+                "uncertainty_note": None,
+                "confidence": "high",
+                "calculation_trace": trace,
+                "citations": [cite],
+            })
+            continue
+
+        # ------------------------------------------------------------------
+        # Gate 0b: Specific Disease Waiting Period
+        # ------------------------------------------------------------------
+        item_wait = active_waiting_hit
+        if item_wait is None:
+            for wp in waiting_periods:
+                cond = str(wp.get("condition", "")).strip().lower()
+                req = _parse_decimal(wp.get("months_required"), "waiting_periods.months_required", default="0", min_value=Decimal("0"))
+                elapsed_raw = wp.get("months_elapsed")
+                elapsed = (
+                    _parse_decimal(elapsed_raw, "waiting_periods.months_elapsed", default="0", min_value=Decimal("0"))
+                    if elapsed_raw is not None
+                    else policy_tenure_months
+                )
+                if cond and req is not None and elapsed is not None and elapsed < req and cond in desc.lower():
+                    item_wait = {"condition": cond, "months_required": int(req), "months_elapsed": int(elapsed)}
+                    break
+
+        if item_wait:
+            total_cut_pre_claim += billed
+            cite = top_clause or {
+                "clause_code": "WAIT-SPEC",
+                "title": "Specified Disease Waiting Period",
+                "category": "waiting_period",
+                "rule_type": "waiting_period",
+                "page_number": 1,
+                "text": f"Condition '{item_wait['condition']}' requires {item_wait['months_required']} months waiting period.",
+            }
+            trace.append(
+                f"Waiting period for '{item_wait['condition']}': {item_wait['months_elapsed']}/{item_wait['months_required']} month(s) completed."
+            )
+            verdicts.append({
+                "bill_item_id": item_id,
+                "description": desc,
+                "category": category,
+                "billed_amount": _clean_num_str(billed),
+                "covered_amount": "0",
+                "cut_amount": _clean_num_str(billed),
+                "needs_checking_amount": "0",
+                "status": "likely_not_covered",
+                "rule_applied": "waiting_period_active",
+                "reason_plain": (
+                    f"Specified waiting period for '{item_wait['condition']}' is not yet complete "
+                    f"({item_wait['months_elapsed']} of {item_wait['months_required']} months elapsed)."
+                ),
+                "uncertainty_note": None,
+                "confidence": "high",
+                "calculation_trace": trace,
+                "citations": [cite],
+            })
+            continue
 
         # ------------------------------------------------------------------
         # Gate 1: Unknown / Missing Clause / Modern Treatment Rider Missing
@@ -215,7 +431,7 @@ def evaluate_bill(
                     "No conclusive matching policy clause was found. Rather than guessing, "
                     "please confirm this item with your insurer or TPA."
                 ),
-                "uncertainty_note": "Ambiguous or missing clause — human verification required.",
+                "uncertainty_note": "Weak or missing clause match — human verification required.",
                 "confidence": "low",
                 "calculation_trace": trace + ["Verdict held: Needs checking (no conclusive clause match)."],
                 "citations": [],
@@ -283,7 +499,7 @@ def evaluate_bill(
             continue
 
         # ------------------------------------------------------------------
-        # Rule 2b: Exclusions (e.g. non-payable consumables without rider)
+        # Rule 2b: Exclusions
         # ------------------------------------------------------------------
         if category in excluded_categories or top_clause.get("rule_type") == "exclusion":
             covered = Decimal("0")
@@ -436,11 +652,10 @@ def evaluate_bill(
             continue
 
         # ------------------------------------------------------------------
-        # Rule 5: Fixed-Cost Exempt Implants (Never Proportionately Deducted)
+        # Rule 5: Fixed-Cost Exempt Implants
         # ------------------------------------------------------------------
         if category == "implant" or top_clause.get("rule_type") == "fixed_exempt":
             covered = billed
-            cut = Decimal("0")
             eligible_subtotal += covered
             trace.append(
                 f"Exempt from proportionate deduction under {top_clause['clause_code']} "
@@ -529,7 +744,7 @@ def evaluate_bill(
             "rule_applied": "standard_covered",
             "reason_plain": (
                 f"Appears covered under Clause {top_clause['clause_code']}, subject to any "
-                "claim-level deductible, co-pay, and remaining sum insured."
+                "claim-level sub-limit, deductible, co-pay, and remaining sum insured."
             ),
             "uncertainty_note": None,
             "confidence": "high",
@@ -538,60 +753,102 @@ def evaluate_bill(
         })
 
     # ----------------------------------------------------------------------
-    # Claim-Level Adjustments: Deductible -> Co-Pay -> Sum Insured Cap
+    # Claim-Level Adjustments:
+    #   Package Rate -> Disease Sub-Limit -> Deductible -> Co-Pay -> Remaining SI
     # ----------------------------------------------------------------------
     running = eligible_subtotal
+    claim_adjustments: list[dict[str, str]] = []
+    combined_hay = " ".join([diag_hay] + [str(i.get("description", "")).lower() for i in bill_items])
+
+    package_rate_cut = Decimal("0")
+    for pkg in package_rates:
+        proc = str(pkg.get("procedure", "")).strip().lower()
+        max_amt = _parse_decimal(pkg.get("max_amount"), "package_rates.max_amount", min_value=Decimal("0"))
+        if proc and max_amt is not None and proc in combined_hay and running > max_amt:
+            package_rate_cut = (running - max_amt).quantize(TWO_PLACES, rounding=ROUND_HALF_UP)
+            running = max_amt
+            claim_adjustments.append({
+                "label": f"Package Rate Cap ({proc.title()})",
+                "clause_code": str(pkg.get("clause_code") or "PKG-1"),
+                "amount": _clean_num_str(package_rate_cut),
+                "note": f"Claim capped at agreed hospital package rate ({_fmt_inr(max_amt)}).",
+            })
+            break
+
+    disease_sublimit_cut = Decimal("0")
+    for sub in disease_sublimits:
+        cond = str(sub.get("condition", "")).strip().lower()
+        limit_amt = _parse_decimal(sub.get("limit"), "disease_sublimits.limit", min_value=Decimal("0"))
+        if cond and limit_amt is not None and cond in combined_hay and running > limit_amt:
+            disease_sublimit_cut = (running - limit_amt).quantize(TWO_PLACES, rounding=ROUND_HALF_UP)
+            running = limit_amt
+            claim_adjustments.append({
+                "label": f"Disease Sub-Limit ({cond.title()})",
+                "clause_code": str(sub.get("clause_code") or "SUB-1"),
+                "amount": _clean_num_str(disease_sublimit_cut),
+                "note": f"Disease-wise cap of {_fmt_inr(limit_amt)} applied.",
+            })
+            break
+
     deductible_applied = Decimal("0")
     if deductible_amount > 0 and running > 0:
         deductible_applied = min(deductible_amount, running).quantize(TWO_PLACES, rounding=ROUND_HALF_UP)
         running -= deductible_applied
-
-    copay_applied = Decimal("0")
-    if copay_pct > 0 and running > 0:
-        copay_applied = (running * (copay_pct / Decimal("100"))).quantize(TWO_PLACES, rounding=ROUND_HALF_UP)
-        running -= copay_applied
-
-    sum_insured_cut = Decimal("0")
-    if sum_insured is not None and running > sum_insured:
-        sum_insured_cut = (running - sum_insured).quantize(TWO_PLACES, rounding=ROUND_HALF_UP)
-        running = sum_insured
-    elif sum_insured is None and "sum_insured" not in missing_fields:
-        missing_fields.append("sum_insured")
-
-    total_likely_covered = running.quantize(TWO_PLACES, rounding=ROUND_HALF_UP)
-    total_likely_cut = (
-        total_cut_pre_claim + deductible_applied + copay_applied + sum_insured_cut
-    ).quantize(TWO_PLACES, rounding=ROUND_HALF_UP)
-
-    claim_adjustments: list[dict[str, str]] = []
-    if deductible_applied > 0:
         claim_adjustments.append({
             "label": "Annual Aggregate Deductible",
             "clause_code": "CL-4.1",
             "amount": _clean_num_str(deductible_applied),
             "note": f"Subtracted from eligible subtotal {_fmt_inr(eligible_subtotal)}.",
         })
-    if copay_applied > 0:
+
+    copay_applied = Decimal("0")
+    if copay_pct > 0 and running > 0:
+        copay_applied = (running * (copay_pct / Decimal("100"))).quantize(TWO_PLACES, rounding=ROUND_HALF_UP)
+        running -= copay_applied
         claim_adjustments.append({
             "label": f"Co-Payment ({_clean_num_str(copay_pct)}%)",
             "clause_code": "CL-4.2",
             "amount": _clean_num_str(copay_applied),
             "note": f"{_clean_num_str(copay_pct)}% applied after deductible.",
         })
-    if sum_insured_cut > 0 and sum_insured is not None:
+
+    sum_insured_cut = Decimal("0")
+    if effective_si is not None and running > effective_si:
+        sum_insured_cut = (running - effective_si).quantize(TWO_PLACES, rounding=ROUND_HALF_UP)
+        running = effective_si
+        label = (
+            "Remaining Sum Insured Cap"
+            if remaining_si_raw is not None and remaining_si_raw != ""
+            else "Sum Insured Cap"
+        )
         claim_adjustments.append({
-            "label": "Sum Insured Cap",
+            "label": label,
             "clause_code": "CL-1.1",
             "amount": _clean_num_str(sum_insured_cut),
-            "note": f"Net payout capped at remaining Sum Insured ({_fmt_inr(sum_insured)}).",
+            "note": f"Net payout capped at remaining Sum Insured ({_fmt_inr(effective_si)}).",
         })
+    elif effective_si is None and "sum_insured" not in missing_fields:
+        missing_fields.append("sum_insured")
+
+    total_likely_covered = running.quantize(TWO_PLACES, rounding=ROUND_HALF_UP)
+    total_likely_cut = (
+        total_cut_pre_claim
+        + package_rate_cut
+        + disease_sublimit_cut
+        + deductible_applied
+        + copay_applied
+        + sum_insured_cut
+    ).quantize(TWO_PLACES, rounding=ROUND_HALF_UP)
 
     return {
         "verdicts": verdicts,
         "claim_adjustments": claim_adjustments,
+        "total_check": total_check,
         "summary": {
             "total_billed": _clean_num_str(total_billed),
             "eligible_subtotal": _clean_num_str(eligible_subtotal),
+            "package_rate_cut": _clean_num_str(package_rate_cut),
+            "disease_sublimit_cut": _clean_num_str(disease_sublimit_cut),
             "deductible_applied": _clean_num_str(deductible_applied),
             "copay_applied": _clean_num_str(copay_applied),
             "sum_insured_cut": _clean_num_str(sum_insured_cut),
@@ -601,6 +858,7 @@ def evaluate_bill(
             "room_proportion_applied": room_exceeded,
             "room_daily_cap": _clean_num_str(room_cap) if room_cap is not None else None,
             "actual_daily_room_rate": _clean_num_str(inferred_room_rate) if inferred_room_rate is not None else None,
+            "remaining_sum_insured": _clean_num_str(effective_si) if effective_si is not None else None,
             "missing_fields": missing_fields,
         },
         "disclaimer": (

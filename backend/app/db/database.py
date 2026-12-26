@@ -15,11 +15,14 @@ import sqlite3
 import threading
 import uuid
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
+from app.core.crypto import decrypt_str, encrypt_str
 from app.core.paths import get_golden_dir, get_local_data_dir
+
+DEFAULT_RETENTION_DAYS = int(os.getenv("RETENTION_DAYS", "7"))
 
 
 SQLITE_SCHEMA = """
@@ -46,7 +49,10 @@ CREATE TABLE IF NOT EXISTS cases (
     admission_date TEXT,
     discharge_date TEXT,
     daily_room_rate TEXT,
+    printed_total TEXT,
+    diagnosis TEXT,
     verified_by_user INTEGER NOT NULL DEFAULT 0,
+    clauses_confirmed INTEGER NOT NULL DEFAULT 0,
     clause_source TEXT NOT NULL DEFAULT 'demo_policy_only',
     clause_source_message TEXT,
     pii_redactions_json TEXT NOT NULL DEFAULT '{}',
@@ -54,6 +60,7 @@ CREATE TABLE IF NOT EXISTS cases (
     quality_gate_json TEXT,
     evaluation_json TEXT,
     letter_json TEXT,
+    expires_at TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -76,9 +83,11 @@ CREATE TABLE IF NOT EXISTS policy_clauses (
     title TEXT NOT NULL,
     category TEXT NOT NULL,
     rule_type TEXT NOT NULL,
+    tag TEXT NOT NULL DEFAULT 'other',
     page_number INTEGER NOT NULL DEFAULT 1,
     raw_text TEXT NOT NULL,
-    keywords_json TEXT NOT NULL DEFAULT '[]'
+    keywords_json TEXT NOT NULL DEFAULT '[]',
+    confirmed_by_user INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS policy_limits (
@@ -153,7 +162,10 @@ CREATE TABLE IF NOT EXISTS cases (
     admission_date TEXT,
     discharge_date TEXT,
     daily_room_rate TEXT,
+    printed_total TEXT,
+    diagnosis TEXT,
     verified_by_user BOOLEAN NOT NULL DEFAULT FALSE,
+    clauses_confirmed BOOLEAN NOT NULL DEFAULT FALSE,
     clause_source TEXT NOT NULL DEFAULT 'demo_policy_only',
     clause_source_message TEXT,
     pii_redactions_json TEXT NOT NULL DEFAULT '{}',
@@ -161,6 +173,7 @@ CREATE TABLE IF NOT EXISTS cases (
     quality_gate_json TEXT,
     evaluation_json TEXT,
     letter_json TEXT,
+    expires_at TIMESTAMPTZ,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
@@ -183,9 +196,11 @@ CREATE TABLE IF NOT EXISTS policy_clauses (
     title TEXT NOT NULL,
     category TEXT NOT NULL,
     rule_type TEXT NOT NULL,
+    tag TEXT NOT NULL DEFAULT 'other',
     page_number INTEGER NOT NULL DEFAULT 1,
     raw_text TEXT NOT NULL,
-    keywords_json TEXT NOT NULL DEFAULT '[]'
+    keywords_json TEXT NOT NULL DEFAULT '[]',
+    confirmed_by_user BOOLEAN NOT NULL DEFAULT FALSE
 );
 
 CREATE TABLE IF NOT EXISTS policy_limits (
@@ -417,7 +432,11 @@ class SQLStore:
     ) -> dict[str, Any]:
         p = self._p()
         case_id = str(uuid.uuid4())
-        now = _now_iso()
+        now_dt = datetime.now(timezone.utc)
+        now = now_dt.isoformat()
+        expires_at = payload.get("expires_at") or (
+            now_dt + timedelta(days=DEFAULT_RETENTION_DAYS)
+        ).isoformat()
         is_sample = bool(payload.get("is_sample", False))
         clause_source = payload.get("clause_source") or (
             "uploaded_policy" if custom_clauses else "demo_policy_only"
@@ -427,6 +446,7 @@ class SQLStore:
             if custom_clauses
             else "Using the synthetic Arogya Shield demo policy clauses (upload a policy wording PDF to parse custom clauses)."
         )
+        clauses_confirmed = bool(payload.get("clauses_confirmed", not bool(custom_clauses)))
 
         with self._conn() as conn:
             self._exec(
@@ -435,15 +455,17 @@ class SQLStore:
                 INSERT INTO cases (
                     id, user_id, status, is_sample, sample_id, title, consent_ack,
                     hospital_name, patient_name, uhid, admission_date, discharge_date,
-                    daily_room_rate, verified_by_user, clause_source, clause_source_message,
+                    daily_room_rate, printed_total, diagnosis, verified_by_user,
+                    clauses_confirmed, clause_source, clause_source_message,
                     pii_redactions_json, masked_sample_preview, quality_gate_json,
-                    evaluation_json, letter_json, created_at, updated_at
+                    evaluation_json, letter_json, expires_at, created_at, updated_at
                 ) VALUES (
                     {p},{p},{p},{p},{p},{p},{p},
                     {p},{p},{p},{p},{p},
                     {p},{p},{p},{p},
                     {p},{p},{p},
-                    {p},{p},{p},{p}
+                    {p},{p},{p},
+                    {p},{p},{p},{p},{p}
                 )
                 """,
                 (
@@ -462,16 +484,20 @@ class SQLStore:
                     payload.get("admission_date"),
                     payload.get("discharge_date"),
                     payload.get("daily_room_rate"),
+                    payload.get("printed_total"),
+                    payload.get("diagnosis"),
                     bool(payload.get("verified_by_user", False))
                     if self.backend == "postgres"
                     else int(bool(payload.get("verified_by_user", False))),
+                    clauses_confirmed if self.backend == "postgres" else int(clauses_confirmed),
                     clause_source,
                     clause_source_message,
                     json.dumps(payload.get("pii_redactions") or {}),
-                    payload.get("masked_sample_preview"),
+                    encrypt_str(payload.get("masked_sample_preview")),
                     json.dumps(payload.get("quality_gate")) if payload.get("quality_gate") is not None else None,
                     json.dumps(payload.get("evaluation")) if payload.get("evaluation") is not None else None,
-                    json.dumps(payload.get("letter")) if payload.get("letter") is not None else None,
+                    encrypt_str(json.dumps(payload.get("letter"))) if payload.get("letter") is not None else None,
+                    expires_at,
                     now,
                     now,
                 ),
@@ -487,7 +513,7 @@ class SQLStore:
                 self._exec(
                     conn,
                     f"INSERT INTO bill_items (id, case_id, position, item_json) VALUES ({p},{p},{p},{p})",
-                    (str(item["id"]), case_id, idx, json.dumps(item)),
+                    (str(item["id"]), case_id, idx, encrypt_str(json.dumps(item))),
                 )
 
             for doc in documents or []:
@@ -507,9 +533,10 @@ class SQLStore:
                 )
 
             for c in custom_clauses or []:
+                confirmed = bool(c.get("confirmed_by_user", False))
                 self._exec(
                     conn,
-                    f"INSERT INTO policy_clauses (id, case_id, clause_code, title, category, rule_type, page_number, raw_text, keywords_json) VALUES ({p},{p},{p},{p},{p},{p},{p},{p},{p})",
+                    f"INSERT INTO policy_clauses (id, case_id, clause_code, title, category, rule_type, tag, page_number, raw_text, keywords_json, confirmed_by_user) VALUES ({p},{p},{p},{p},{p},{p},{p},{p},{p},{p},{p})",
                     (
                         str(uuid.uuid4()),
                         case_id,
@@ -517,9 +544,11 @@ class SQLStore:
                         c["title"],
                         c["category"],
                         c["rule_type"],
+                        c.get("tag") or "other",
                         int(c.get("page_number", 1)),
                         c["text"],
                         json.dumps(c.get("keywords") or []),
+                        confirmed if self.backend == "postgres" else int(confirmed),
                     ),
                 )
 
@@ -539,7 +568,7 @@ class SQLStore:
         with self._conn() as conn:
             rows = self._exec(
                 conn,
-                f"SELECT clause_code, title, category, rule_type, page_number, raw_text, keywords_json FROM policy_clauses WHERE case_id = {p} ORDER BY page_number, clause_code",
+                f"SELECT clause_code, title, category, rule_type, tag, page_number, raw_text, keywords_json, confirmed_by_user FROM policy_clauses WHERE case_id = {p} ORDER BY page_number, clause_code",
                 (case_id,),
             ).fetchall()
         if rows:
@@ -549,13 +578,66 @@ class SQLStore:
                     "title": r["title"],
                     "category": r["category"],
                     "rule_type": r["rule_type"],
+                    "tag": r["tag"],
                     "page_number": r["page_number"],
                     "text": r["raw_text"],
                     "keywords": json.loads(r["keywords_json"] or "[]"),
+                    "confirmed_by_user": bool(r["confirmed_by_user"]),
                 }
                 for r in rows
             ]
         return self._clauses
+
+    def replace_case_clauses(self, case_id: str, clauses: list[dict[str, Any]], *, confirmed: bool = True) -> None:
+        """Persist user-reviewed/re-tagged policy clauses for a case."""
+        p = self._p()
+        now = _now_iso()
+        with self._conn() as conn:
+            self._exec(conn, f"DELETE FROM policy_clauses WHERE case_id = {p}", (case_id,))
+            for c in clauses:
+                c_conf = bool(c.get("confirmed_by_user", confirmed))
+                self._exec(
+                    conn,
+                    f"INSERT INTO policy_clauses (id, case_id, clause_code, title, category, rule_type, tag, page_number, raw_text, keywords_json, confirmed_by_user) VALUES ({p},{p},{p},{p},{p},{p},{p},{p},{p},{p},{p})",
+                    (
+                        str(uuid.uuid4()),
+                        case_id,
+                        c["clause_code"],
+                        c["title"],
+                        c.get("category", "general"),
+                        c.get("rule_type", "covered"),
+                        c.get("tag") or c.get("rule_type", "other"),
+                        int(c.get("page_number", 1)),
+                        c["text"],
+                        json.dumps(c.get("keywords") or []),
+                        c_conf if self.backend == "postgres" else int(c_conf),
+                    ),
+                )
+            self._exec(
+                conn,
+                f"UPDATE cases SET clauses_confirmed = {p}, clause_source = {p}, clause_source_message = {p}, updated_at = {p} WHERE id = {p}",
+                (
+                    confirmed if self.backend == "postgres" else int(confirmed),
+                    "uploaded_policy" if clauses else "demo_policy_only",
+                    f"User confirmed {len(clauses)} clause(s) for this policy."
+                    if clauses
+                    else "Using Arogya Shield demo policy clauses.",
+                    now,
+                    case_id,
+                ),
+            )
+
+    def purge_expired_cases(self) -> int:
+        """Automatically delete cases whose retention timestamp (`expires_at`) passed."""
+        p = self._p()
+        now = _now_iso()
+        with self._conn() as conn:
+            cur = self._exec(
+                conn,
+                f"DELETE FROM cases WHERE expires_at IS NOT NULL AND expires_at <= {p}",
+                (now,),
+            )
+            return int(cur.rowcount or 0)
 
     def _hydrate_case(self, conn: Any, row: Any) -> dict[str, Any]:
         p = self._p()
@@ -573,13 +655,27 @@ class SQLStore:
             f"SELECT event_type, created_at FROM audit_logs WHERE case_id = {p} ORDER BY created_at ASC",
             (case_id,),
         ).fetchall()
-        clause_count_row = self._exec(
+        clause_rows = self._exec(
             conn,
-            f"SELECT COUNT(*) AS cnt FROM policy_clauses WHERE case_id = {p}",
+            f"SELECT clause_code, title, category, rule_type, tag, page_number, raw_text, keywords_json, confirmed_by_user FROM policy_clauses WHERE case_id = {p} ORDER BY page_number, clause_code",
             (case_id,),
-        ).fetchone()
-        parsed_count = int(clause_count_row["cnt"]) if clause_count_row else 0
-
+        ).fetchall()
+        parsed_clauses = [
+            {
+                "clause_code": r["clause_code"],
+                "title": r["title"],
+                "category": r["category"],
+                "rule_type": r["rule_type"],
+                "tag": r["tag"],
+                "page_number": r["page_number"],
+                "text": r["raw_text"],
+                "keywords": json.loads(r["keywords_json"] or "[]"),
+                "confirmed_by_user": bool(r["confirmed_by_user"]),
+            }
+            for r in clause_rows
+        ]
+        letter_raw = decrypt_str(row["letter_json"]) if row["letter_json"] else None
+        expires_at = row["expires_at"]
         created_at = row["created_at"]
         updated_at = row["updated_at"]
         return {
@@ -596,17 +692,21 @@ class SQLStore:
             "admission_date": row["admission_date"],
             "discharge_date": row["discharge_date"],
             "daily_room_rate": row["daily_room_rate"],
+            "printed_total": row["printed_total"],
+            "diagnosis": row["diagnosis"],
             "verified_by_user": bool(row["verified_by_user"]),
+            "clauses_confirmed": bool(row["clauses_confirmed"]),
             "clause_source": row["clause_source"],
             "clause_source_message": row["clause_source_message"],
-            "parsed_clause_count": parsed_count,
+            "parsed_clause_count": len(parsed_clauses),
+            "parsed_clauses": parsed_clauses,
             "pii_redactions": json.loads(row["pii_redactions_json"] or "{}"),
-            "masked_sample_preview": row["masked_sample_preview"],
+            "masked_sample_preview": decrypt_str(row["masked_sample_preview"]),
             "quality_gate": json.loads(row["quality_gate_json"]) if row["quality_gate_json"] else None,
             "policy_limits": json.loads(lim_row["limits_json"]) if lim_row else {},
-            "bill_items": [json.loads(r["item_json"]) for r in item_rows],
+            "bill_items": [json.loads(decrypt_str(r["item_json"]) or "{}") for r in item_rows],
             "evaluation": json.loads(row["evaluation_json"]) if row["evaluation_json"] else None,
-            "letter": json.loads(row["letter_json"]) if row["letter_json"] else None,
+            "letter": json.loads(letter_raw) if letter_raw else None,
             "audit_events": [
                 {
                     "event": r["event_type"],
@@ -614,6 +714,7 @@ class SQLStore:
                 }
                 for r in audit_rows
             ],
+            "expires_at": expires_at.isoformat() if hasattr(expires_at, "isoformat") else expires_at,
             "created_at": created_at.isoformat() if hasattr(created_at, "isoformat") else created_at,
             "updated_at": updated_at.isoformat() if hasattr(updated_at, "isoformat") else updated_at,
         }
@@ -652,11 +753,14 @@ class SQLStore:
             col_map = {
                 "status": "status",
                 "daily_room_rate": "daily_room_rate",
+                "printed_total": "printed_total",
+                "diagnosis": "diagnosis",
                 "hospital_name": "hospital_name",
                 "patient_name": "patient_name",
                 "uhid": "uhid",
                 "clause_source": "clause_source",
                 "clause_source_message": "clause_source_message",
+                "expires_at": "expires_at",
             }
             for key, col in col_map.items():
                 if key in updates:
@@ -668,6 +772,11 @@ class SQLStore:
                 val = bool(updates["verified_by_user"])
                 params.append(val if self.backend == "postgres" else int(val))
 
+            if "clauses_confirmed" in updates:
+                sets.append(f"clauses_confirmed = {p}")
+                val = bool(updates["clauses_confirmed"])
+                params.append(val if self.backend == "postgres" else int(val))
+
             if "evaluation" in updates:
                 sets.append(f"evaluation_json = {p}")
                 params.append(json.dumps(updates["evaluation"]) if updates["evaluation"] is not None else None)
@@ -675,12 +784,13 @@ class SQLStore:
             if "letter" in updates:
                 sets.append(f"letter_json = {p}")
                 letter_val = updates["letter"]
-                params.append(json.dumps(letter_val) if letter_val is not None else None)
+                encrypted_letter = encrypt_str(json.dumps(letter_val)) if letter_val is not None else None
+                params.append(encrypted_letter)
                 if letter_val is not None:
                     self._exec(
                         conn,
                         f"INSERT INTO draft_letters (id, case_id, letter_type, letter_json, created_at) VALUES ({p},{p},{p},{p},{p})",
-                        (str(uuid.uuid4()), case_id, letter_val.get("letter_type", "query"), json.dumps(letter_val), now),
+                        (str(uuid.uuid4()), case_id, letter_val.get("letter_type", "query"), encrypted_letter, now),
                     )
 
             params.append(case_id)
@@ -704,7 +814,7 @@ class SQLStore:
                     self._exec(
                         conn,
                         f"INSERT INTO bill_items (id, case_id, position, item_json) VALUES ({p},{p},{p},{p})",
-                        (str(item["id"]), case_id, idx, json.dumps(item)),
+                        (str(item["id"]), case_id, idx, encrypt_str(json.dumps(item))),
                     )
 
             if event:

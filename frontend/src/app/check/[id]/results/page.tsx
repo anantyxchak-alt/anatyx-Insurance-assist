@@ -8,26 +8,39 @@ import {
   BookOpen,
   CheckCircle2,
   FilePenLine,
+  FileSpreadsheet,
+  Globe2,
   Loader2,
   Trash2,
 } from "lucide-react";
 import { CitationDrawer } from "@/components/CitationDrawer";
 import { DisclaimerBanner } from "@/components/DisclaimerBanner";
-import { ApiError, deleteCaseData, getCase } from "@/lib/api";
+import { ApiError, deleteCaseData, fetchCaseResults, fetchLanguages } from "@/lib/api";
 import {
   categoryLabel,
   formatINR,
   statusBadgeClasses,
   statusLabel,
 } from "@/lib/format";
-import type { CaseRecord, ItemVerdict, VerdictStatus } from "@/lib/types";
+import type {
+  ItemVerdict,
+  LanguageOption,
+  ResultsPayload,
+  VerdictStatus,
+} from "@/lib/types";
 
 export default function ResultsPage() {
   const params = useParams<{ id: string }>();
   const router = useRouter();
   const caseId = params.id;
 
-  const [record, setRecord] = useState<CaseRecord | null>(null);
+  const [record, setRecord] = useState<ResultsPayload | null>(null);
+  const [languages, setLanguages] = useState<LanguageOption[]>([
+    { code: "en", name: "English", native_name: "English" },
+    { code: "ta", name: "Tamil", native_name: "தமிழ்" },
+    { code: "hi", name: "Hindi", native_name: "हिन्दी" },
+  ]);
+  const [lang, setLang] = useState("en");
   const [filter, setFilter] = useState<"all" | VerdictStatus>("all");
   const [activeVerdict, setActiveVerdict] = useState<ItemVerdict | null>(null);
   const [deleting, setDeleting] = useState(false);
@@ -35,7 +48,12 @@ export default function ResultsPage() {
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    getCase(caseId)
+    fetchLanguages().then(setLanguages).catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    setLoading(true);
+    fetchCaseResults(caseId, lang)
       .then(setRecord)
       .catch((err) => {
         if (err instanceof ApiError && err.status === 401) {
@@ -45,7 +63,7 @@ export default function ResultsPage() {
         setError(err instanceof Error ? err.message : "Failed to load results.");
       })
       .finally(() => setLoading(false));
-  }, [caseId, router]);
+  }, [caseId, lang, router]);
 
   async function handleDelete() {
     if (!confirm("Permanently delete this bill analysis and all extracted data?")) {
@@ -129,6 +147,28 @@ export default function ResultsPage() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
+            <div className="inline-flex items-center gap-1.5 rounded-xl bg-white border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-700">
+              <Globe2 className="h-3.5 w-3.5 text-teal-600" />
+              <select
+                value={lang}
+                onChange={(e) => setLang(e.target.value)}
+                className="bg-transparent outline-none"
+                aria-label="Select language"
+              >
+                {languages.map((l) => (
+                  <option key={l.code} value={l.code}>
+                    {l.native_name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <Link
+              href={`/check/${caseId}/settlement`}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-white border border-slate-300 px-4 py-2.5 text-xs font-semibold text-[#0B1F3A] hover:bg-slate-50"
+            >
+              <FileSpreadsheet className="h-4 w-4 text-teal-600" />
+              Compare Deduction Sheet
+            </Link>
             <Link
               href={`/check/${caseId}/letter`}
               className="inline-flex items-center gap-2 rounded-xl bg-[#0D9488] px-5 py-2.5 text-sm font-semibold text-white hover:bg-teal-700 shadow-sm"
@@ -171,14 +211,16 @@ export default function ResultsPage() {
         {/* Summary KPI Cards */}
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
           <div className="rounded-2xl bg-white border border-slate-200 p-5 shadow-sm">
-            <div className="text-xs font-medium text-slate-500">Total Billed</div>
+            <div className="text-xs font-medium text-slate-500">
+              {record.evaluation.labels?.total_billed || "Total Billed"}
+            </div>
             <div className="text-2xl font-extrabold text-[#0B1F3A] font-numeric mt-1">
               {formatINR(summary.total_billed)}
             </div>
           </div>
           <div className="rounded-2xl bg-emerald-50 border border-emerald-200 p-5 shadow-sm">
             <div className="text-xs font-semibold text-emerald-700">
-              Likely Covered
+              {record.evaluation.labels?.total_likely_covered || "Likely Covered"}
             </div>
             <div className="text-2xl font-extrabold text-emerald-800 font-numeric mt-1">
               {formatINR(summary.total_likely_covered)}
@@ -186,7 +228,9 @@ export default function ResultsPage() {
             <div className="text-[11px] text-emerald-700 mt-1">{covPct}% of billed</div>
           </div>
           <div className="rounded-2xl bg-rose-50 border border-rose-200 p-5 shadow-sm">
-            <div className="text-xs font-semibold text-rose-700">Likely Cut</div>
+            <div className="text-xs font-semibold text-rose-700">
+              {record.evaluation.labels?.total_likely_cut || "Likely Cut"}
+            </div>
             <div className="text-2xl font-extrabold text-rose-800 font-numeric mt-1">
               {formatINR(summary.total_likely_cut)}
             </div>
@@ -198,7 +242,7 @@ export default function ResultsPage() {
           </div>
           <div className="rounded-2xl bg-amber-50 border border-amber-200 p-5 shadow-sm">
             <div className="text-xs font-semibold text-amber-800">
-              Needs Checking
+              {record.evaluation.labels?.total_needs_checking || "Needs Checking"}
             </div>
             <div className="text-2xl font-extrabold text-amber-900 font-numeric mt-1">
               {formatINR(summary.total_needs_checking)}
@@ -326,7 +370,7 @@ export default function ResultsPage() {
                             v.status
                           )}`}
                         >
-                          {statusLabel(v.status)}
+                          {v.status_label || statusLabel(v.status)}
                         </span>
                       </td>
                       <td className="px-4 py-4 whitespace-nowrap font-mono text-[11px]">

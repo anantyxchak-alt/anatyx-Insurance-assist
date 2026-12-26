@@ -53,11 +53,14 @@ def extract_bill_items_with_gemini(
     prompt = f"""
 You are a medical billing extraction parser. Extract ONLY facts explicitly present in the masked bill text.
 Return strict JSON with keys:
+- printed_total (string number printed as Grand Total / Net Bill Total, or null if absent)
+- diagnosis (short diagnosis/procedure string or null)
 - daily_room_rate (string number or null)
 - room_days (integer or null)
 - items: array of {{description, category, quantity, unit_price, billed_amount, room_linked, source_page, ocr_confidence}}
 Allowed categories: room_rent, icu, professional_fee, medicines_diagnostics, implant, consumables, modern_treatment, unknown.
 NEVER invent prices or guess missing categories — use "unknown" if unclear.
+Assign ocr_confidence between 0.0 and 1.0 honestly (below 0.8 if text looks ambiguous or noisy).
 
 Masked hospital bill text:
 {redaction.masked_text}

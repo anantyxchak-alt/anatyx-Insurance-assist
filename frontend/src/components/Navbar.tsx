@@ -111,6 +111,9 @@ export function Navbar() {
             )}
           </div>
 
+          <Link href="/estimate" className="hover:text-[#0B1F3A] transition-colors">
+            Room Estimator
+          </Link>
           <Link href="/patients" className="hover:text-[#0B1F3A] transition-colors">
             Patients
           </Link>
@@ -181,6 +184,13 @@ export function Navbar() {
               {item.label}
             </Link>
           ))}
+          <Link
+            href="/estimate"
+            onClick={() => setMobileOpen(false)}
+            className="block px-3 py-2 rounded-lg text-sm font-medium text-slate-700 hover:bg-slate-50"
+          >
+            Room Estimator
+          </Link>
           <Link
             href="/privacy"
             onClick={() => setMobileOpen(false)}

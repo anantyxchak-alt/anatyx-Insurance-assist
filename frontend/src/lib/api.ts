@@ -4,9 +4,14 @@ import type {
   BillItem,
   CaseRecord,
   DraftLetter,
+  LanguageOption,
+  ParsedClause,
   PersonaType,
   PolicyLimits,
+  PreAdmissionResponse,
+  ResultsPayload,
   SampleSummary,
+  SettlementComparisonResponse,
 } from "./types";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
@@ -201,16 +206,15 @@ export async function submitCaseReview(
     policy_limits: PolicyLimits;
     bill_items: BillItem[];
     daily_room_rate?: string | null;
+    printed_total?: string | null;
+    diagnosis?: string | null;
     verified_by_user: boolean;
+    clauses?: ParsedClause[];
+    clauses_confirmed?: boolean;
   }
 ): Promise<CaseRecord> {
   const body = await apiFetch<{
     case_id: string;
-    status: string;
-    verified_by_user: boolean;
-    clause_source?: "uploaded_policy" | "demo_policy_only";
-    clause_source_message?: string | null;
-    evaluation: CaseRecord["evaluation"];
   }>(
     `/api/cases/${encodeURIComponent(caseId)}/review`,
     {
@@ -220,8 +224,96 @@ export async function submitCaseReview(
     },
     "Failed to save review and compute verdicts."
   );
-  // Fetch the persisted server state rather than merging or recalculating client-side
   return getCase(body.case_id);
+}
+
+export async function confirmCaseClauses(
+  caseId: string,
+  clauses: ParsedClause[]
+): Promise<{ clauses_confirmed: boolean; parsed_clause_count: number; parsed_clauses: ParsedClause[] }> {
+  return apiFetch(
+    `/api/cases/${encodeURIComponent(caseId)}/clauses`,
+    {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(clauses),
+    },
+    "Failed to confirm parsed clauses."
+  );
+}
+
+export async function fetchLanguages(): Promise<LanguageOption[]> {
+  return apiFetch<LanguageOption[]>(
+    "/api/languages",
+    { cache: "force-cache" },
+    "Failed to fetch supported languages."
+  );
+}
+
+export async function fetchCaseResults(
+  caseId: string,
+  lang = "en"
+): Promise<ResultsPayload> {
+  return apiFetch<ResultsPayload>(
+    `/api/cases/${encodeURIComponent(caseId)}/results?lang=${encodeURIComponent(lang)}`,
+    { cache: "no-store" },
+    "Failed to fetch localized results."
+  );
+}
+
+export async function runPreAdmissionEstimate(payload: {
+  policy_limits: PolicyLimits;
+  diagnosis?: string | null;
+  stay_days: number;
+  surgeon_fee: string;
+  anaesthetist_fee: string;
+  ot_charges: string;
+  medicines_diagnostics: string;
+  implant_cost: string;
+  consumables_cost: string;
+  language: string;
+  room_options: { label: string; daily_rate: string }[];
+}): Promise<PreAdmissionResponse> {
+  return apiFetch<PreAdmissionResponse>(
+    "/api/estimate/pre-admission",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    },
+    "Failed to compute pre-admission estimate."
+  );
+}
+
+export async function compareSettlementCsv(
+  caseId: string,
+  file: File
+): Promise<SettlementComparisonResponse> {
+  const fd = new FormData();
+  fd.append("deduction_sheet", file);
+  return apiFetch<SettlementComparisonResponse>(
+    `/api/cases/${encodeURIComponent(caseId)}/settlement/upload`,
+    {
+      method: "POST",
+      body: fd,
+    },
+    "Failed to compare deduction sheet CSV."
+  );
+}
+
+export async function compareSettlementRows(
+  caseId: string,
+  rows: { description: string; billed_amount: string; insurer_deducted: string; insurer_reason?: string }[]
+): Promise<SettlementComparisonResponse> {
+  return apiFetch<SettlementComparisonResponse>(
+    `/api/cases/${encodeURIComponent(caseId)}/settlement`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ rows }),
+    },
+    "Failed to compare deduction rows."
+  );
 }
 
 export async function generateDraftLetter(
