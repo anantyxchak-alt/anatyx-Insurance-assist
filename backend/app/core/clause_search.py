@@ -1,15 +1,17 @@
 """Hybrid Clause Search (Full-Text Keyword + Semantic Vector via RRF).
 
-In production with Postgres + pgvector + Gemini embeddings, queries run against
-`policy_clauses.embedding` (HNSW cosine) and `policy_clauses.fts_vector` (GIN).
-Locally (zero external deps), this module runs the exact same Reciprocal Rank
-Fusion (RRF) pipeline over BM25-style keyword scoring + token-cosine similarity
-so unit tests and demo mode work identically without API keys or Docker.
+Supports:
+1. Production PostgreSQL + pgvector HNSW cosine similarity + GIN tsvector FTS
+   when `DATABASE_URL` is Postgres and embeddings are stored (`pgvector_hybrid_search`).
+2. Local deterministic RRF pipeline over keyword scoring + token-cosine similarity
+   with a strict weak-match cutoff so irrelevant items return `[]` (`needs_checking`)
+   instead of forcing a bad clause match.
 """
 
 from __future__ import annotations
 
 import math
+import os
 import re
 from collections import Counter
 from typing import Any
@@ -42,7 +44,6 @@ def _cosine_counter(a: Counter[str], b: Counter[str]) -> float:
 
 
 def _fts_score(query_tokens: list[str], clause: dict[str, Any]) -> float:
-    """Keyword + exact domain-phrase boost (mirrors Postgres ts_rank)."""
     if not query_tokens:
         return 0.0
     kw_set = set(_tokenize(" ".join(clause.get("keywords", []))))
@@ -59,6 +60,86 @@ def _fts_score(query_tokens: list[str], clause: dict[str, Any]) -> float:
     return score
 
 
+def pgvector_hybrid_search(
+    query_text: str,
+    query_embedding: list[float],
+    case_id: str,
+    *,
+    database_url: str | None = None,
+    top_k: int = 3,
+    min_cosine_similarity: float = 0.45,
+) -> list[dict[str, Any]]:
+    """Run real pgvector cosine + Postgres GIN full-text search fused via RRF."""
+    db_url = (database_url or os.getenv("DATABASE_URL", "")).strip()
+    if not db_url.startswith(("postgresql://", "postgres://")) or not query_embedding:
+        return []
+
+    import psycopg  # type: ignore
+    from psycopg.rows import dict_row  # type: ignore
+
+    vec_literal = "[" + ",".join(f"{float(v):.6f}" for v in query_embedding) + "]"
+    sql = """
+    WITH vec AS (
+        SELECT id, clause_code, title, category, rule_type, page_number, raw_text, keywords_json,
+               1 - (embedding <=> %s::vector) AS cosine_sim,
+               ROW_NUMBER() OVER (ORDER BY embedding <=> %s::vector) AS rank
+        FROM policy_clauses
+        WHERE case_id = %s AND embedding IS NOT NULL
+        ORDER BY embedding <=> %s::vector
+        LIMIT 10
+    ),
+    fts AS (
+        SELECT id, ts_rank(fts_vector, plainto_tsquery('english', %s)) AS fts_rank,
+               ROW_NUMBER() OVER (ORDER BY ts_rank(fts_vector, plainto_tsquery('english', %s)) DESC) AS rank
+        FROM policy_clauses
+        WHERE case_id = %s AND fts_vector @@ plainto_tsquery('english', %s)
+        LIMIT 10
+    )
+    SELECT v.clause_code, v.title, v.category, v.rule_type, v.page_number, v.raw_text AS text,
+           v.cosine_sim,
+           COALESCE(1.0 / (60 + v.rank), 0) + COALESCE(1.0 / (60 + f.rank), 0) AS rrf_score,
+           CASE WHEN f.id IS NOT NULL THEN 'hybrid' ELSE 'vector' END AS match_type
+    FROM vec v
+    LEFT JOIN fts f ON f.id = v.id
+    WHERE v.cosine_sim >= %s
+    ORDER BY rrf_score DESC
+    LIMIT %s
+    """
+    with psycopg.connect(db_url, row_factory=dict_row) as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                sql,
+                (
+                    vec_literal,
+                    vec_literal,
+                    case_id,
+                    vec_literal,
+                    query_text,
+                    query_text,
+                    case_id,
+                    query_text,
+                    min_cosine_similarity,
+                    top_k,
+                ),
+            )
+            rows = cur.fetchall()
+
+    return [
+        {
+            "clause_code": r["clause_code"],
+            "title": r["title"],
+            "category": r["category"],
+            "rule_type": r["rule_type"],
+            "page_number": r["page_number"],
+            "text": r["text"],
+            "match_type": r["match_type"],
+            "relevance_score": round(float(r["rrf_score"]), 5),
+            "cosine_similarity": round(float(r["cosine_sim"]), 4),
+        }
+        for r in rows
+    ]
+
+
 def hybrid_search_clauses(
     query_text: str,
     clauses: list[dict[str, Any]],
@@ -66,14 +147,16 @@ def hybrid_search_clauses(
     room_exceeded: bool = False,
     top_k: int = 3,
     min_score: float = 0.012,
+    min_raw_fts: float = 1.2,
+    min_raw_vec: float = 0.12,
 ) -> list[dict[str, Any]]:
-    """Rank policy clauses using Reciprocal Rank Fusion over FTS + vector similarity."""
+    """Rank policy clauses using RRF over FTS + vector similarity with weak-match cutoff."""
+    if not clauses:
+        return []
+
     if category_hint == "unknown":
-        # Intentionally return no match when extraction says unknown item with no clause hit
         strict_tokens = _tokenize(query_text)
-        has_strong_hit = any(
-            _fts_score(strict_tokens, c) >= 4.0 for c in clauses
-        )
+        has_strong_hit = any(_fts_score(strict_tokens, c) >= 4.0 for c in clauses)
         if not has_strong_hit:
             return []
 
@@ -84,16 +167,20 @@ def hybrid_search_clauses(
 
     fts_scored: list[tuple[str, float]] = []
     vec_scored: list[tuple[str, float]] = []
+    raw_hits: dict[str, tuple[float, float]] = {}
 
     for c in clauses:
         cid = c["clause_code"]
-        fts = _fts_score(query_tokens, c)
+        raw_fts = _fts_score(query_tokens, c)
         c_text = f"{c.get('title', '')} {' '.join(c.get('keywords', []))} {c.get('text', '')}"
-        vec = _cosine_counter(q_vec, Counter(_tokenize(c_text)))
+        raw_vec = _cosine_counter(q_vec, Counter(_tokenize(c_text)))
+        raw_hits[cid] = (raw_fts, raw_vec)
+
+        fts = raw_fts
+        vec = raw_vec
         if category_hint and c.get("category") == category_hint:
             fts += 4.5
             vec += 0.25
-        # When room cap is exceeded, promote proportionate deduction clause for linked fees
         if room_exceeded and category_hint == "professional_fee" and c.get("rule_type") == "proportionate":
             fts += 6.0
             vec += 0.35
@@ -119,6 +206,14 @@ def hybrid_search_clauses(
     results: list[dict[str, Any]] = []
     for cid, score in sorted(rrf_scores.items(), key=lambda x: x[1], reverse=True):
         if score < min_score:
+            continue
+        raw_fts, raw_vec = raw_hits.get(cid, (0.0, 0.0))
+        cat_exact = bool(category_hint and clause_map[cid].get("category") == category_hint)
+        prop_boost = bool(
+            room_exceeded and category_hint == "professional_fee" and clause_map[cid].get("rule_type") == "proportionate"
+        )
+        # Weak-match guard: require meaningful lexical/cosine evidence unless category explicitly matches
+        if not cat_exact and not prop_boost and raw_fts < min_raw_fts and raw_vec < min_raw_vec:
             continue
         base = dict(clause_map[cid])
         mtypes = match_types.get(cid, set())

@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
@@ -8,16 +9,20 @@ import {
   CheckCircle2,
   FileUp,
   Loader2,
+  Lock,
   Sparkles,
 } from "lucide-react";
+import { useAuth } from "@/components/AuthProvider";
 import { DisclaimerBanner } from "@/components/DisclaimerBanner";
-import { fetchSamples, loadSampleCase, uploadCase } from "@/lib/api";
+import { ApiError, fetchSamples, loadSampleCase, uploadCase } from "@/lib/api";
 import { formatINR } from "@/lib/format";
 import type { SampleSummary } from "@/lib/types";
 
 export default function CheckPage() {
   const router = useRouter();
+  const { user, loading: authLoading } = useAuth();
   const [samples, setSamples] = useState<SampleSummary[]>([]);
+  const [samplesLoading, setSamplesLoading] = useState(true);
   const [loadingSampleId, setLoadingSampleId] = useState<string | null>(null);
 
   const [consent, setConsent] = useState(true);
@@ -29,16 +34,33 @@ export default function CheckPage() {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
-    fetchSamples().then(setSamples).catch(() => {});
+    fetchSamples()
+      .then(setSamples)
+      .catch((err) =>
+        setErrorMsg(
+          err instanceof Error
+            ? err.message
+            : "Could not load sample bills from the backend API."
+        )
+      )
+      .finally(() => setSamplesLoading(false));
   }, []);
 
   async function handleStartSample(sampleId: string) {
     setErrorMsg(null);
+    if (!user) {
+      router.push("/login");
+      return;
+    }
     setLoadingSampleId(sampleId);
     try {
       const record = await loadSampleCase(sampleId);
       router.push(`/check/${record.id}/review`);
     } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        router.push("/login");
+        return;
+      }
       setErrorMsg(err instanceof Error ? err.message : "Failed to load sample.");
     } finally {
       setLoadingSampleId(null);
@@ -48,6 +70,10 @@ export default function CheckPage() {
   async function handleUpload(e: React.FormEvent) {
     e.preventDefault();
     setErrorMsg(null);
+    if (!user) {
+      router.push("/login");
+      return;
+    }
     if (!consent) {
       setErrorMsg("Please confirm data-use consent before continuing.");
       return;
@@ -67,6 +93,10 @@ export default function CheckPage() {
       const record = await uploadCase(fd);
       router.push(`/check/${record.id}/review`);
     } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        router.push("/login");
+        return;
+      }
       setErrorMsg(
         err instanceof Error
           ? err.message
@@ -84,18 +114,34 @@ export default function CheckPage() {
         <div className="max-w-2xl">
           <span className="inline-flex items-center gap-1.5 rounded-full bg-teal-50 border border-teal-200 px-3 py-1 text-xs font-semibold text-teal-800">
             <Sparkles className="h-3.5 w-3.5" />
-            Step 1 of 4 · Upload or Guest Demo Mode
+            Step 1 of 4 · Upload or Synthetic Sample Bills
           </span>
           <h1 className="text-3xl sm:text-4xl font-extrabold text-[#0B1F3A] mt-3">
             Check a hospital bill against a policy
           </h1>
           <p className="text-slate-600 text-sm sm:text-base mt-2">
-            No login required. Launch any of our 5 synthetic bills instantly to
-            see the full verification, clause-citation, and letter-drafting flow.
+            All calculations run strictly on the backend database &amp; Python
+            rules engine. Sign in to load any synthetic sample bill or upload
+            your own policy &amp; hospital bill PDFs.
           </p>
         </div>
 
         <DisclaimerBanner compact />
+
+        {!authLoading && !user && (
+          <div className="rounded-xl bg-amber-50 border border-amber-200 px-4 py-3 text-sm text-amber-900 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <Lock className="h-4 w-4 shrink-0" />
+              <span>Sign in to create, save, review, or delete bill analyses.</span>
+            </div>
+            <Link
+              href="/login"
+              className="inline-flex rounded-lg bg-[#0B1F3A] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-slate-800"
+            >
+              Sign In / Register
+            </Link>
+          </div>
+        )}
 
         {errorMsg && (
           <div className="rounded-xl bg-rose-50 border border-rose-200 px-4 py-3 text-sm text-rose-800 flex items-start gap-2.5">
@@ -104,16 +150,22 @@ export default function CheckPage() {
           </div>
         )}
 
-        {/* 1-Click Guest Demo Mode */}
+        {/* Synthetic Sample Bills */}
         <section className="space-y-4">
           <div className="flex items-center justify-between">
             <h2 className="text-lg font-bold text-[#0B1F3A]">
-              1-Click Guest Demo — Try 5 Synthetic Hospital Bills
+              Try 5 Synthetic Hospital Bills (Backend-Backed)
             </h2>
             <span className="text-xs font-medium text-teal-700 bg-teal-50 border border-teal-200 px-2.5 py-0.5 rounded-full">
               Arogya Shield Demo Policy
             </span>
           </div>
+          {samplesLoading && (
+            <div className="flex items-center gap-2 text-xs text-slate-500 py-4">
+              <Loader2 className="h-4 w-4 animate-spin" />
+              Loading sample bills from API...
+            </div>
+          )}
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
             {samples.map((s) => {
               const isBusy = loadingSampleId === s.id;
@@ -189,9 +241,14 @@ export default function CheckPage() {
               Or Upload Policy &amp; Bill PDFs (FastAPI + Gemini Mode)
             </h2>
             <p className="text-xs sm:text-sm text-slate-600 mt-1">
-              Works with digital PDFs and scanned images when the FastAPI backend
-              and <code className="font-mono text-xs bg-slate-100 px-1 rounded">GEMINI_API_KEY</code> are running. Use synthetic sample PDFs from{" "}
-              <code className="font-mono text-xs bg-slate-100 px-1 rounded">sample_data/</code>.
+              Works with digital PDFs when the FastAPI backend and{" "}
+              <code className="font-mono text-xs bg-slate-100 px-1 rounded">
+                GEMINI_API_KEY
+              </code>{" "}
+              are running. Uploading a <strong>Policy Wording PDF</strong>{" "}
+              parses its numbered clauses automatically; if omitted or
+              unparseable, only the <strong>Arogya Shield demo policy</strong>{" "}
+              clauses are supported as fallback.
             </p>
           </div>
 

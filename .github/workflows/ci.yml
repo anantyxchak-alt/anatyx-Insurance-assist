@@ -3,6 +3,7 @@ name: CI
 on:
   push:
     branches:
+      - main
       - release
       - Dev-1
   pull_request:
@@ -71,6 +72,9 @@ jobs:
 
       - name: Install dependencies
         run: npm install --no-audit --no-fund
+
+      - name: Run frontend unit tests
+        run: node --test src/lib/format.test.mjs
 
       - name: TypeScript typecheck
         run: npx tsc --noEmit

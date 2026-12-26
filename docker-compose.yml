@@ -24,6 +24,9 @@ services:
       - ./backend/.env.example
     environment:
       DATABASE_URL: postgresql://anatyx:anatyx_dev_password@db:5432/anatyx
+      SAMPLE_DATA_DIR: /app/sample_data
+      DATA_DIR: /app/.local_data
+      JWT_SECRET: ${JWT_SECRET:-dev-insecure-change-me-in-production}
       ALLOWED_ORIGINS: http://localhost:3000
     ports:
       - "8000:8000"
