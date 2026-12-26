@@ -33,6 +33,13 @@ from contextlib import asynccontextmanager
 from decimal import Decimal
 from typing import Any
 
+from dotenv import load_dotenv
+
+from app.core.paths import get_backend_dir
+
+# Load backend/.env automatically for local development (env vars already set take precedence)
+load_dotenv(get_backend_dir() / ".env")
+
 from fastapi import (
     Depends,
     FastAPI,
@@ -40,10 +47,12 @@ from fastapi import (
     Form,
     HTTPException,
     Query,
+    Request,
     Response,
     UploadFile,
     status,
 )
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
@@ -141,6 +150,17 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.exception_handler(RequestValidationError)
+async def _validation_error_handler(request: Request, exc: RequestValidationError):
+    logger.warning(
+        "422 validation error on %s %s: %s",
+        request.method,
+        request.url.path,
+        exc.errors(),
+    )
+    return JSONResponse(status_code=422, content={"detail": exc.errors()})
 
 
 @app.exception_handler(Exception)
@@ -489,6 +509,15 @@ async def create_uploaded_case(
         quality = 0.25
     quality_gate = check_scan_quality(quality, pages)
     if not quality_gate["readable"]:
+        logger.warning(
+            "422 unreadable_scan on POST /api/cases: filename=%r mime=%r engine=%s simulate_blur=%s quality=%s chars=%s",
+            hospital_bill.filename,
+            hospital_bill.content_type,
+            engine,
+            simulate_blurry_scan,
+            quality_gate["quality_score"],
+            quality_gate["total_chars"],
+        )
         raise HTTPException(
             status_code=422,
             detail={
@@ -512,6 +541,11 @@ async def create_uploaded_case(
 
     items = bill_extract.get("items") or []
     if not items:
+        logger.warning(
+            "422 empty_items on POST /api/cases: filename=%r engine=%s",
+            hospital_bill.filename,
+            engine,
+        )
         raise HTTPException(
             status_code=422,
             detail="No bill line items could be extracted. Please upload a clearer itemised bill.",

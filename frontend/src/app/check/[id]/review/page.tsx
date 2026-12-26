@@ -66,7 +66,8 @@ export default function ReviewPage() {
   const [diagnosis, setDiagnosis] = useState<string>("");
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [submitError, setSubmitError] = useState<string | null>(null);
 
   useEffect(() => {
     getCase(caseId)
@@ -87,7 +88,7 @@ export default function ReviewPage() {
           router.push("/login");
           return;
         }
-        setError(e.message);
+        setLoadError(e.message);
       })
       .finally(() => setLoading(false));
   }, [caseId, router]);
@@ -129,21 +130,23 @@ export default function ReviewPage() {
   const itemsSum = items.reduce((acc, it) => acc + (Number(it.billed_amount) || 0), 0);
   const printedNum = printedTotal.trim() !== "" ? Number(printedTotal) : null;
   const totalMismatch = printedNum !== null && Math.abs(itemsSum - printedNum) > 0.01;
+  const needsClauseConfirm = clauses.length > 0 && !clausesConfirmed;
   const lowConfCount = items.filter((i) => i.ocr_confidence < 0.8).length;
+  const canSubmit = !totalMismatch && !needsClauseConfirm && items.length > 0;
 
   async function handleConfirmAndRun() {
     if (!limits) return;
     if (totalMismatch) {
-      setError(
+      setSubmitError(
         `Extracted items sum to ₹${itemsSum.toLocaleString("en-IN")}, which does not match printed total ₹${(printedNum || 0).toLocaleString("en-IN")}. Fix the items or printed total first.`
       );
       return;
     }
-    if (clauses.length > 0 && !clausesConfirmed) {
-      setError("Please review and confirm the parsed policy clauses before calculating.");
+    if (needsClauseConfirm) {
+      setSubmitError("Please review and check 'I confirm these parsed clauses' above before calculating.");
       return;
     }
-    setError(null);
+    setSubmitError(null);
     setSaving(true);
     try {
       await submitCaseReview(caseId, {
@@ -162,7 +165,7 @@ export default function ReviewPage() {
         router.push("/login");
         return;
       }
-      setError(e instanceof Error ? e.message : "Failed to save review.");
+      setSubmitError(e instanceof Error ? e.message : "Failed to save review.");
     } finally {
       setSaving(false);
     }
@@ -177,11 +180,11 @@ export default function ReviewPage() {
     );
   }
 
-  if (error || !record || !limits) {
+  if (loadError || !record || !limits) {
     return (
       <div className="max-w-xl mx-auto px-4 py-16 text-center space-y-4">
         <AlertTriangle className="h-8 w-8 text-amber-600 mx-auto" />
-        <p className="text-slate-700 text-sm">{error || "Case not found."}</p>
+        <p className="text-slate-700 text-sm">{loadError || "Case not found."}</p>
         <Link
           href="/check"
           className="inline-flex rounded-xl bg-[#0B1F3A] px-4 py-2 text-sm font-semibold text-white"
@@ -441,11 +444,20 @@ export default function ReviewPage() {
                   Review and adjust the auto-tag for each clause extracted from your policy wording.
                 </p>
               </div>
-              <label className="flex items-center gap-2 text-xs font-semibold text-[#0B1F3A] cursor-pointer">
+              <label
+                className={`flex items-center gap-2 text-xs font-semibold cursor-pointer rounded-lg px-3 py-1.5 border transition-colors ${
+                  needsClauseConfirm
+                    ? "bg-amber-50 border-amber-300 text-amber-900"
+                    : "bg-emerald-50 border-emerald-200 text-emerald-800"
+                }`}
+              >
                 <input
                   type="checkbox"
                   checked={clausesConfirmed}
-                  onChange={(e) => setClausesConfirmed(e.target.checked)}
+                  onChange={(e) => {
+                    setClausesConfirmed(e.target.checked);
+                    if (e.target.checked) setSubmitError(null);
+                  }}
                   className="rounded border-slate-300 text-teal-600"
                 />
                 I confirm these parsed clauses
@@ -616,12 +628,22 @@ export default function ReviewPage() {
         </section>
 
         {/* Submit */}
+        {submitError && (
+          <div className="rounded-xl bg-rose-50 border border-rose-200 px-4 py-3 text-sm text-rose-800 flex items-start gap-2.5">
+            <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+            <span>{submitError}</span>
+          </div>
+        )}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 rounded-2xl bg-[#0B1F3A] text-white p-6">
           <div className="flex items-start gap-3">
             <CheckCircle2 className="h-5 w-5 text-teal-400 shrink-0 mt-0.5" />
             <div className="text-sm">
               <div className="font-semibold">
-                Ready to match policy clauses &amp; compute estimates
+                {needsClauseConfirm
+                  ? "Confirm parsed policy clauses above to continue"
+                  : totalMismatch
+                    ? "Fix the printed-total mismatch above to continue"
+                    : "Ready to match policy clauses & compute estimates"}
               </div>
               <div className="text-xs text-slate-300 mt-0.5">
                 Calculations run deterministically in Python — never guessed by an AI.
@@ -631,8 +653,8 @@ export default function ReviewPage() {
           <button
             type="button"
             onClick={handleConfirmAndRun}
-            disabled={saving}
-            className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#0D9488] px-6 py-3 text-sm font-semibold text-white hover:bg-teal-600 disabled:opacity-60 shrink-0"
+            disabled={saving || !canSubmit}
+            className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#0D9488] px-6 py-3 text-sm font-semibold text-white hover:bg-teal-600 disabled:opacity-50 disabled:cursor-not-allowed shrink-0"
           >
             {saving ? (
               <>

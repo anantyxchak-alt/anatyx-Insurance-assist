@@ -1,0 +1,7 @@
+description,billed,deducted,reason
+Deluxe Private Room Rent (3 days),24000,9000,Room rent capped at Rs 5000/day (CL-3.1)
+Surgeon Fee (Cardiology Procedure),40000,15000,Proportionate deduction 5/8 (CL-3.2)
+Anaesthetist Fee,10000,3750,Proportionate deduction 5/8 (CL-3.2)
+In-Patient Medicines & Diagnostics,12000,0,Admissible under CL-2.2
+Cardiac Stent Implant (Fixed MRP),18000,6750,Proportionate deduction wrongly applied to implant
+Non-Payable Consumables PPE & Gloves,6000,6000,Excluded non-payable consumables (CL-5.1)

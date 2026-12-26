@@ -1,0 +1,94 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [6 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+4 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+5 0 obj
+<< /Length 2164 >>
+stream
+BT
+/F2 11 Tf
+50 790 Td
+/F2 12 Tf (APOLLO DEMO MULTISPECIALITY HOSPITAL \(SYNTHETIC\)) Tj
+/F1 9.5 Tf
+0 -12.5 Td
+(ITEMISED IN-PATIENT HOSPITAL BILL - FOR SOFTWARE TESTING ONLY) Tj
+0 -12.5 Td
+(Patient Name: Meera Krishnan | UHID: UHID-2026-77120) Tj
+0 -12.5 Td
+(Phone: +91 98400 12345 | PAN: ZYXWV9876K | Email: meera.demo@example.com) Tj
+0 -12.5 Td
+(Policy No: DEMO-POL-2026-990145 | Treating Dr. Suresh Nair) Tj
+0 -12.5 Td
+(Admission: 2026-12-10 | Discharge: 2026-12-13 \(3 days\)) Tj
+0 -12.5 Td
+(Diagnosis: Coronary Angioplasty \(Synthetic Test Case\)) Tj
+0 -12.5 Td
+(Primary Room Tariff: Rs. 8,000 / day \(Deluxe Private Room\)) Tj
+0 -12.5 Td
+() Tj
+0 -14 Td
+/F2 9.5 Tf (ITEM DESCRIPTION                              QTY     RATE \(Rs.\)    AMOUNT \(Rs.\)) Tj
+/F1 9 Tf
+0 -12.5 Td
+(--------------------------------------------------------------------------------) Tj
+0 -12.5 Td
+(1. Deluxe Private Room Rent \(3 days\)           3        8,000          24,000) Tj
+0 -12.5 Td
+(2. Surgeon Fee \(Cardiology Procedure\)          1       40,000          40,000) Tj
+0 -12.5 Td
+(3. Anaesthetist Fee                            1       10,000          10,000) Tj
+0 -12.5 Td
+(4. In-Patient Medicines & Diagnostics          1       12,000          12,000) Tj
+0 -12.5 Td
+(5. Cardiac Stent Implant \(Fixed MRP\)           1       18,000          18,000) Tj
+0 -12.5 Td
+(6. Non-Payable Consumables, PPE & Gloves       1        6,000           6,000) Tj
+0 -12.5 Td
+(--------------------------------------------------------------------------------) Tj
+0 -14 Td
+/F2 9.5 Tf (TOTAL BILLED AMOUNT \(PRINTED GRAND TOTAL\):                        Rs. 1,10,000) Tj
+/F1 9 Tf
+0 -12.5 Td
+(Less: Advance Paid at Admission:                                  Rs.   10,000) Tj
+0 -12.5 Td
+(Net Balance Displayed:                                            Rs. 1,00,000) Tj
+0 -12.5 Td
+() Tj
+0 -12.5 Td
+(NOTES:) Tj
+0 -12.5 Td
+(- Line items 2 & 3 are billed at room-category differential rates \(room-linked\).) Tj
+0 -12.5 Td
+(- Line item 5 is a fixed-MRP medical implant exempt from proportionate cuts.) Tj
+0 -12.5 Td
+(- Check sum: 24,000 + 40,000 + 10,000 + 12,000 + 18,000 + 6,000 = 1,10,000.) Tj
+ET
+endstream
+endobj
+6 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents 5 0 R >>
+endobj
+xref
+0 7
+0000000000 65535 f 
+0000000015 00000 n 
+0000000064 00000 n 
+0000000121 00000 n 
+0000000191 00000 n 
+0000000266 00000 n 
+0000002482 00000 n 
+trailer
+<< /Size 7 /Root 1 0 R >>
+startxref
+2618
+%%EOF

@@ -40,42 +40,49 @@ def _has_term(hay: str, terms: tuple[str, ...]) -> bool:
 
 
 def _classify_clause(code: str, title: str, text: str) -> tuple[str, str]:
+    title_l = title.lower()
     hay = f"{code} {title} {text}".lower()
 
-    if _has_term(hay, ("pre-existing", "pre existing", "ped")):
-        return "pre_existing", "pre_existing"
-    if _has_term(hay, ("waiting period", "waiting periods", "initial waiting")):
-        return "waiting_period", "waiting_period"
-    if _has_term(hay, ("package rate", "package rates", "agreed package")):
-        return "package_rate", "package_rate"
-    if _has_term(hay, ("sub-limit", "sublimit", "sub limit", "cataract", "knee replacement", "disease-wise", "disease wise")):
-        if not _has_term(hay, ("robotic", "modern treatment", "modern treatments", "optional rider")):
-            return "sub_limit", "sub_limit"
-    if _has_term(hay, ("proportionate deduction", "associated medical expenses", "room-category differential", "room category differential")):
-        return "proportionate_deduction", "proportionate"
-    if _has_term(hay, ("exempt from proportionate", "fixed-mrp", "fixed mrp", "cardiac stent", "intraocular lens", "implant", "implants", "prosthesis", "prostheses")):
-        return "implant", "fixed_exempt"
-    if _has_term(hay, ("robotic", "modern treatment", "modern treatments", "optional rider", "sub-limit annexure", "gene expression", "immunotherapy")):
-        return "modern_treatment", "needs_checking"
-    if _has_term(hay, ("consumable", "consumables", "non-payable", "non payable", "disposable", "disposables", "ppe", "gloves", "syringes", "gauze")):
-        return "consumables", "exclusion"
-    if _has_term(hay, ("intensive care", "icu", "iccu")):
-        return "icu", "icu_cap"
-    if _has_term(hay, ("room rent", "boarding", "daily room limit", "room tariff")):
-        return "room_rent", "room_cap"
-    if _has_term(hay, ("deductible", "deductibles")):
-        return "deductible", "deductible"
-    if _has_term(hay, ("co-pay", "copay", "co-payment", "copayment")):
-        return "copay", "copay"
-    if _has_term(hay, ("sum insured", "aggregate limit")):
-        return "sum_insured", "sum_insured"
-    if _has_term(hay, ("surgeon", "anaesthetist", "anesthetist", "medical practitioner", "consultant", "operation theatre")):
-        return "professional_fee", "covered"
-    if _has_term(hay, ("medicine", "medicines", "pharmacy", "diagnostic", "diagnostics", "pathology", "imaging", "blood test", "nursing")):
-        return "medicines_diagnostics", "covered"
-    if _has_term(hay, ("exclusion", "excluded", "not payable")):
-        return "unknown", "exclusion"
-    return "general", "covered"
+    def _match(haystack: str) -> tuple[str, str] | None:
+        if _has_term(haystack, ("exempt from proportionate", "exemptions", "fixed-mrp", "fixed mrp", "items exempt")):
+            return "implant", "fixed_exempt"
+        if _has_term(haystack, ("pre-existing", "pre existing", "ped")):
+            return "pre_existing", "pre_existing"
+        if _has_term(haystack, ("waiting period", "waiting periods", "initial waiting")):
+            return "waiting_period", "waiting_period"
+        if _has_term(haystack, ("package rate", "package rates", "agreed package")):
+            return "package_rate", "package_rate"
+        if _has_term(haystack, ("sub-limit", "sublimit", "sub limit", "cataract", "knee replacement", "disease-wise", "disease wise")):
+            if not _has_term(haystack, ("robotic", "modern treatment", "modern treatments", "optional rider")):
+                return "sub_limit", "sub_limit"
+        if _has_term(haystack, ("proportionate deduction", "associated medical expenses", "room-category differential", "room category differential")):
+            return "proportionate_deduction", "proportionate"
+        if _has_term(haystack, ("cardiac stent", "intraocular lens", "implant", "implants", "prosthesis", "prostheses")):
+            return "implant", "fixed_exempt"
+        if _has_term(haystack, ("robotic", "modern treatment", "modern treatments", "optional rider", "sub-limit annexure", "gene expression", "immunotherapy")):
+            return "modern_treatment", "needs_checking"
+        if _has_term(haystack, ("consumable", "consumables", "non-payable", "non payable", "disposable", "disposables", "ppe", "gloves", "syringes", "gauze")):
+            return "consumables", "exclusion"
+        if _has_term(haystack, ("intensive care", "icu", "iccu")):
+            return "icu", "icu_cap"
+        if _has_term(haystack, ("room rent", "boarding", "daily room limit", "room tariff")):
+            return "room_rent", "room_cap"
+        if _has_term(haystack, ("co-pay", "copay", "co-payment", "copayment")):
+            return "copay", "copay"
+        if _has_term(haystack, ("deductible", "deductibles")):
+            return "deductible", "deductible"
+        if _has_term(haystack, ("sum insured", "aggregate limit")):
+            return "sum_insured", "sum_insured"
+        if _has_term(haystack, ("surgeon", "anaesthetist", "anesthetist", "medical practitioner", "consultant", "operation theatre")):
+            return "professional_fee", "covered"
+        if _has_term(haystack, ("medicine", "medicines", "pharmacy", "diagnostic", "diagnostics", "pathology", "imaging", "blood test", "nursing")):
+            return "medicines_diagnostics", "covered"
+        if _has_term(haystack, ("exclusion", "excluded", "not payable")):
+            return "unknown", "exclusion"
+        return None
+
+    # Prefer clause title first so cross-references in body text don't override the clause's own topic
+    return _match(title_l) or _match(hay) or ("general", "covered")
 
 
 def _human_tag(rule_type: str) -> str:

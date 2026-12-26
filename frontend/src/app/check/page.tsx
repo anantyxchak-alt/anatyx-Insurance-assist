@@ -324,7 +324,7 @@ export default function CheckPage() {
                     className="rounded border-slate-300 text-amber-600 focus:ring-amber-500"
                   />
                   <span>
-                    Simulate unreadable/blurry scan (tests the quality warning gate)
+                    Test blurry-scan rejection gate (intentionally blocks upload with a quality warning)
                   </span>
                 </label>
               </div>
