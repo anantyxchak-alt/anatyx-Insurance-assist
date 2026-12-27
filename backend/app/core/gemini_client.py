@@ -9,11 +9,75 @@ instead of silently fabricating fallback data.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
+import time
 from typing import Any
 
+from app.core.item_classifier import apply_deterministic_rules
 from app.core.pii_masker import sanitize_for_llm
+
+logger = logging.getLogger(__name__)
+
+DEFAULT_MODEL = "gemini-3.5-flash-lite"
+DEFAULT_FALLBACK_MODELS = ("gemini-3.5-flash", "gemini-3.1-flash-lite", "gemini-3.6-flash")
+EMBED_MODEL = "gemini-embedding-001"
+
+
+class GeminiUnavailableError(RuntimeError):
+    """Raised when Gemini returns temporary 503/429/504 errors across all fallback models."""
+
+
+def _get_model_chain() -> list[str]:
+    primary = os.getenv("GEMINI_MODEL", DEFAULT_MODEL).strip() or DEFAULT_MODEL
+    extra_raw = os.getenv("GEMINI_FALLBACK_MODELS", "").strip()
+    extras = (
+        [m.strip() for m in extra_raw.split(",") if m.strip()]
+        if extra_raw
+        else list(DEFAULT_FALLBACK_MODELS)
+    )
+    chain: list[str] = []
+    for m in [primary, *extras]:
+        if m not in chain:
+            chain.append(m)
+    return chain
+
+
+def _is_transient_error(exc: Exception) -> bool:
+    code = getattr(exc, "code", None)
+    if code in (429, 500, 502, 503, 504):
+        return True
+    msg = str(exc).upper()
+    return any(tok in msg for tok in ("503", "UNAVAILABLE", "429", "RESOURCE_EXHAUSTED", "HIGH DEMAND", "504", "DEADLINE_EXCEEDED"))
+
+
+def _generate_with_fallback(client: Any, contents: Any, config: dict[str, Any]) -> Any:
+    """Call Gemini with automatic retry and fallback across Flash models on 503/429."""
+    last_exc: Exception | None = None
+    for model in _get_model_chain():
+        for attempt in range(2):
+            try:
+                return client.models.generate_content(
+                    model=model,
+                    contents=contents,
+                    config=config,
+                )
+            except Exception as exc:
+                last_exc = exc
+                if not _is_transient_error(exc):
+                    raise
+                logger.warning(
+                    "Gemini model %s returned transient error (attempt %d): %s",
+                    model,
+                    attempt + 1,
+                    exc,
+                )
+                if attempt == 0:
+                    time.sleep(0.8)
+    raise GeminiUnavailableError(
+        "Gemini is temporarily experiencing high demand across fallback models. Please retry in a few seconds."
+    ) from last_exc
 
 
 def _normalize_numeric_str(value: Any) -> str | None:
@@ -31,14 +95,6 @@ def _normalize_numeric_str(value: Any) -> str | None:
         return None
     m = re.match(r"^-?\d+(?:\.\d+)?$", cleaned)
     return m.group(0) if m else cleaned
-
-
-DEFAULT_MODEL = "gemini-3.5-flash-lite"
-EMBED_MODEL = "gemini-embedding-001"
-
-
-def _get_model() -> str:
-    return os.getenv("GEMINI_MODEL", DEFAULT_MODEL).strip() or DEFAULT_MODEL
 
 
 def _get_embed_model() -> str:
@@ -85,7 +141,7 @@ Return strict JSON with keys:
 - room_days (integer or null)
 - items: array of {{description, category, quantity, unit_price, billed_amount, room_linked, source_page, ocr_confidence}}
 All numeric fields (quantity, unit_price, billed_amount) MUST be plain numeric strings with NO commas, "Rs.", or "₹" (e.g. "24000").
-Allowed categories: room_rent, icu, professional_fee, medicines_diagnostics, implant, consumables, modern_treatment, unknown.
+Allowed categories: room_rent, icu, professional_fee, medicines_diagnostics, implant, device, consumables, gst, modern_treatment, unknown.
 NEVER invent prices or guess missing categories — use "unknown" if unclear.
 Assign ocr_confidence between 0.0 and 1.0 honestly (below 0.8 if text looks ambiguous or noisy).
 
@@ -93,16 +149,17 @@ Masked hospital bill text:
 {redaction.masked_text}
 """.strip()
 
-    resp = client.models.generate_content(
-        model=_get_model(),
-        contents=prompt,
-        config={"response_mime_type": "application/json", "temperature": 0},
+    resp = _generate_with_fallback(
+        client,
+        prompt,
+        {"response_mime_type": "application/json", "temperature": 0},
     )
     parsed = json.loads(resp.text or "{}")
     if "printed_total" in parsed:
         parsed["printed_total"] = _normalize_numeric_str(parsed.get("printed_total"))
     if "daily_room_rate" in parsed:
         parsed["daily_room_rate"] = _normalize_numeric_str(parsed.get("daily_room_rate"))
+    normalized_items: list[dict[str, Any]] = []
     for item in parsed.get("items") or []:
         if isinstance(item, dict):
             item["quantity"] = _normalize_numeric_str(item.get("quantity")) or "1"
@@ -110,6 +167,8 @@ Masked hospital bill text:
             item["billed_amount"] = _normalize_numeric_str(item.get("billed_amount")) or "0"
             if isinstance(item.get("category"), str):
                 item["category"] = item["category"].strip().lower()
+            normalized_items.append(apply_deterministic_rules(item))
+    parsed["items"] = normalized_items
     parsed["mode"] = "gemini_live"
     parsed["pii_redactions"] = redaction.counts_by_type
     parsed["masked_preview"] = redaction.masked_text[:600]
@@ -143,10 +202,10 @@ Masked schedule text:
 {redaction.masked_text}
 """.strip()
 
-    resp = client.models.generate_content(
-        model=_get_model(),
-        contents=prompt,
-        config={"response_mime_type": "application/json", "temperature": 0},
+    resp = _generate_with_fallback(
+        client,
+        prompt,
+        {"response_mime_type": "application/json", "temperature": 0},
     )
     parsed = json.loads(resp.text or "{}")
     if isinstance(parsed, dict):

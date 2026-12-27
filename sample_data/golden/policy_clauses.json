@@ -66,8 +66,7 @@
       "private",
       "twin-sharing",
       "ward",
-      "daily cap",
-      "nursing"
+      "daily cap"
     ],
     "text": "Room Rent (including boarding and routine room nursing charges) is capped at the daily limit specified in the Policy Schedule (Rs.5,000 per day under the Base Plan). Any room tariff charged above this daily cap shall be borne by the Insured Person."
   },
@@ -103,7 +102,11 @@
       "fixed cost",
       "mrp",
       "exempt",
-      "pharmacy"
+      "pharmacy",
+      "device",
+      "catheter",
+      "guidewire",
+      "balloon"
     ],
     "text": "No proportionate deduction under Clause CL-3.2 shall be applied to fixed-MRP medical implants (such as cardiac stents, intraocular lenses, and orthopaedic prostheses), pharmacy medicines, or diagnostics billed at uniform non-room-linked hospital rates."
   },
@@ -169,7 +172,10 @@
       "gauze",
       "non-payable",
       "exclusion",
-      "kit"
+      "kit",
+      "registration",
+      "documentation",
+      "admission"
     ],
     "text": "Non-payable administrative items and single-use consumables (including PPE kits, examination gloves, disposable syringes, bandages, cotton, hygiene kits, admission files, and housekeeping supplies) are excluded from base coverage unless an explicit Consumables Waiver Rider is active on the Policy Schedule."
   },
@@ -184,7 +190,6 @@
       "robotic-assisted",
       "cyberknife",
       "modern treatment",
-      "balloon sinuplasty",
       "rider",
       "sub-limit"
     ],

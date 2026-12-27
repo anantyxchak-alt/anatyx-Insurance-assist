@@ -31,7 +31,9 @@ export function categoryLabel(category: string): string {
     professional_fee: "Doctor / OT Fee",
     medicines_diagnostics: "Medicines & Labs",
     implant: "Fixed-MRP Implant",
-    consumables: "Consumables",
+    device: "Medical Device",
+    consumables: "Consumables / Admin",
+    gst: "GST (Parent Ratio)",
     modern_treatment: "Modern / Robotic",
     unknown: "Unclassified",
   };

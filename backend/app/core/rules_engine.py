@@ -12,6 +12,13 @@ from __future__ import annotations
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from typing import Any
 
+from app.core.item_classifier import (
+    apply_deterministic_rules,
+    is_admin_exclusion_term,
+    is_exclusion_term,
+    is_explicit_modern_trigger,
+)
+
 
 TWO_PLACES = Decimal("0.01")
 TOTAL_TOLERANCE = Decimal("0.01")
@@ -201,7 +208,10 @@ def evaluate_bill(
     if consumables_rider_active:
         excluded_categories.discard("consumables")
 
-    # Infer actual daily room tariff
+    # Apply deterministic ordered rules FIRST before any LLM/RAG category hints
+    normalized_items = [apply_deterministic_rules(it) for it in bill_items]
+
+    # Infer actual daily room tariff (ignore GST lines)
     inferred_room_rate = _parse_decimal(
         daily_room_rate,
         "daily_room_rate",
@@ -210,7 +220,7 @@ def evaluate_bill(
         strictly_greater_than=Decimal("0"),
     )
     if inferred_room_rate is None:
-        for item in bill_items:
+        for item in normalized_items:
             if (item.get("category") or "").lower() == "room_rent":
                 item_billed = _parse_decimal(
                     item.get("billed_amount"), "billed_amount", min_value=Decimal("0")
@@ -233,16 +243,12 @@ def evaluate_bill(
                     inferred_room_rate = item_billed / item_days
                 break
 
-    room_ratio = Decimal("1")
-    room_exceeded = False
-    if (
+    room_exceeded = bool(
         proportionate_applies
         and room_cap is not None
         and inferred_room_rate is not None
         and inferred_room_rate > room_cap
-    ):
-        room_ratio = room_cap / inferred_room_rate
-        room_exceeded = True
+    )
 
     diag_hay = (diagnosis or "").strip().lower()
 
@@ -275,12 +281,14 @@ def evaluate_bill(
             break
 
     verdicts: list[dict[str, Any]] = []
+    gst_items: list[dict[str, Any]] = []
+    non_gst_lookup: list[tuple[str, dict[str, Any]]] = []
     total_billed = Decimal("0")
     eligible_subtotal = Decimal("0")
     total_cut_pre_claim = Decimal("0")
     total_needs_checking = Decimal("0")
 
-    for item in bill_items:
+    for item in normalized_items:
         item_id = str(item["id"])
         desc = item.get("description", "Line item")
         category = (item.get("category") or "unknown").lower()
@@ -306,6 +314,17 @@ def evaluate_bill(
             unit_price = billed / days
 
         total_billed += billed
+
+        # Defer GST lines to Pass 2 so they inherit their parent item's payable ratio
+        if category == "gst":
+            gst_items.append({
+                "id": item_id,
+                "description": desc,
+                "billed": billed,
+                "clauses": matched_clauses.get(item_id, []),
+            })
+            continue
+
         room_linked = bool(item.get("room_linked", False))
         clauses = matched_clauses.get(item_id, [])
         top_clause = clauses[0] if clauses else None
@@ -413,11 +432,81 @@ def evaluate_bill(
             continue
 
         # ------------------------------------------------------------------
-        # Gate 1: Unknown / Missing Clause / Modern Treatment Rider Missing
+        # Gate 0c: Explicit Exclusion List Checked BEFORE Retrieval
+        # (ensures registration/documentation/admin fees never go unresolved)
+        # ------------------------------------------------------------------
+        if is_exclusion_term(desc):
+            excl_clause = next(
+                (c for c in clauses if c.get("rule_type") == "exclusion"),
+                top_clause
+                or {
+                    "clause_code": "CL-5.1",
+                    "title": "Exclusion: Non-Payable Consumables & Administrative Items",
+                    "category": "consumables",
+                    "rule_type": "exclusion",
+                    "page_number": 5,
+                    "text": "Listed non-payable consumables and administrative fees are excluded under CL-5.1.",
+                },
+            )
+            is_admin = is_admin_exclusion_term(desc)
+            if consumables_rider_active and not is_admin:
+                eligible_subtotal += billed
+                trace.append(
+                    f"Base exclusion {excl_clause['clause_code']} (p.{excl_clause['page_number']}) "
+                    "waived by active Consumables Waiver Rider."
+                )
+                v_obj = {
+                    "bill_item_id": item_id,
+                    "description": desc,
+                    "category": "consumables",
+                    "billed_amount": _clean_num_str(billed),
+                    "covered_amount": _clean_num_str(billed),
+                    "cut_amount": "0",
+                    "needs_checking_amount": "0",
+                    "status": "likely_covered",
+                    "rule_applied": "consumables_rider_waiver",
+                    "reason_plain": (
+                        f"Covered because your Consumables Waiver Rider overrides the base "
+                        f"exclusion ({excl_clause['clause_code']})."
+                    ),
+                    "uncertainty_note": None,
+                    "confidence": "high",
+                    "calculation_trace": trace,
+                    "citations": [excl_clause],
+                }
+            else:
+                total_cut_pre_claim += billed
+                trace.append(f"Excluded under {excl_clause['clause_code']} (p.{excl_clause['page_number']}).")
+                trace.append(f"Covered: ₹0 | Likely cut: {_fmt_inr(billed)}")
+                v_obj = {
+                    "bill_item_id": item_id,
+                    "description": desc,
+                    "category": "consumables",
+                    "billed_amount": _clean_num_str(billed),
+                    "covered_amount": "0",
+                    "cut_amount": _clean_num_str(billed),
+                    "needs_checking_amount": "0",
+                    "status": "likely_not_covered",
+                    "rule_applied": "exclusion",
+                    "reason_plain": (
+                        f"Excluded under Clause {excl_clause['clause_code']} "
+                        f"({'non-payable administrative item' if is_admin else 'non-payable consumables unless a Consumables Waiver Rider is active'})."
+                    ),
+                    "uncertainty_note": None,
+                    "confidence": "high",
+                    "calculation_trace": trace,
+                    "citations": [excl_clause],
+                }
+            verdicts.append(v_obj)
+            non_gst_lookup.append((desc, v_obj))
+            continue
+
+        # ------------------------------------------------------------------
+        # Gate 1: Unknown / Missing Clause / Modern Treatment (explicit trigger ONLY)
         # ------------------------------------------------------------------
         if category == "unknown" or top_clause is None:
             total_needs_checking += billed
-            verdicts.append({
+            v_obj = {
                 "bill_item_id": item_id,
                 "description": desc,
                 "category": category,
@@ -435,15 +524,19 @@ def evaluate_bill(
                 "confidence": "low",
                 "calculation_trace": trace + ["Verdict held: Needs checking (no conclusive clause match)."],
                 "citations": [],
-            })
+            }
+            verdicts.append(v_obj)
+            non_gst_lookup.append((desc, v_obj))
             continue
 
-        if category == "modern_treatment" or top_clause.get("rule_type") == "needs_checking":
+        if category == "modern_treatment" or (
+            top_clause.get("rule_type") == "needs_checking" and is_explicit_modern_trigger(desc)
+        ):
             total_needs_checking += billed
             missing_hint = (
                 f" Missing annexure(s): {', '.join(missing_fields)}." if missing_fields else ""
             )
-            verdicts.append({
+            v_obj = {
                 "bill_item_id": item_id,
                 "description": desc,
                 "category": category,
@@ -464,8 +557,40 @@ def evaluate_bill(
                     "Optional rider/sub-limit schedule not attached -> marked Needs checking.",
                 ],
                 "citations": [top_clause],
-            })
+            }
+            verdicts.append(v_obj)
+            non_gst_lookup.append((desc, v_obj))
             continue
+
+        # Safety guard: if retrieval matched CL-7.1 without an explicit modern trigger, skip it
+        if top_clause.get("rule_type") == "needs_checking" and not is_explicit_modern_trigger(desc):
+            fallback_clauses = [c for c in clauses if c.get("rule_type") != "needs_checking"]
+            if fallback_clauses:
+                top_clause = fallback_clauses[0]
+            else:
+                total_needs_checking += billed
+                v_obj = {
+                    "bill_item_id": item_id,
+                    "description": desc,
+                    "category": category,
+                    "billed_amount": _clean_num_str(billed),
+                    "covered_amount": "0",
+                    "cut_amount": "0",
+                    "needs_checking_amount": _clean_num_str(billed),
+                    "status": "needs_checking",
+                    "rule_applied": "no_matching_clause",
+                    "reason_plain": (
+                        "No conclusive matching policy clause was found. Rather than guessing, "
+                        "please confirm this item with your insurer or TPA."
+                    ),
+                    "uncertainty_note": "No explicit modern-treatment trigger found; human verification required.",
+                    "confidence": "low",
+                    "calculation_trace": trace + ["Skipped CL-7.1 (no explicit robotic/modern trigger)."],
+                    "citations": [],
+                }
+                verdicts.append(v_obj)
+                non_gst_lookup.append((desc, v_obj))
+                continue
 
         # ------------------------------------------------------------------
         # Rule 2a: Consumables Waiver Rider Overrides Base Exclusion
@@ -652,14 +777,14 @@ def evaluate_bill(
             continue
 
         # ------------------------------------------------------------------
-        # Rule 5: Fixed-Cost Exempt Implants
+        # Rule 5: Fixed-Cost Exempt Implants & Medical Devices (catheter/guidewire/balloon)
         # ------------------------------------------------------------------
-        if category == "implant" or top_clause.get("rule_type") == "fixed_exempt":
+        if category in ("implant", "device") or top_clause.get("rule_type") == "fixed_exempt":
             covered = billed
             eligible_subtotal += covered
+            kind_label = "Medical device (covered under CL-2.2)" if category == "device" else "Fixed-MRP medical implant"
             trace.append(
-                f"Exempt from proportionate deduction under {top_clause['clause_code']} "
-                f"(fixed-MRP medical implant)."
+                f"{kind_label}: exempt from proportionate deduction under {top_clause['clause_code']}."
             )
             trace.append(f"Covered: {_fmt_inr(covered)} | Cut: ₹0")
             verdicts.append({
@@ -673,7 +798,7 @@ def evaluate_bill(
                 "status": "likely_covered",
                 "rule_applied": "fixed_cost_exempt",
                 "reason_plain": (
-                    f"Fixed-MRP medical implant is exempt from proportionate deduction under "
+                    f"{kind_label} is exempt from proportionate deduction under "
                     f"Clause {top_clause['clause_code']}."
                 ),
                 "uncertainty_note": None,
@@ -684,23 +809,23 @@ def evaluate_bill(
             continue
 
         # ------------------------------------------------------------------
-        # Rule 6: Proportionate Deduction on Room-Linked Charges
+        # Rule 6: Proportionate Deduction on Room-Linked Charges (exact Decimal ratio)
         # ------------------------------------------------------------------
-        if room_exceeded and room_linked and category == "professional_fee":
+        if room_exceeded and room_linked and category == "professional_fee" and room_cap is not None and inferred_room_rate is not None:
             prop_clause = next(
                 (c for c in clauses if c.get("rule_type") == "proportionate"),
                 top_clause,
             )
-            covered = (billed * room_ratio).quantize(TWO_PLACES, rounding=ROUND_HALF_UP)
+            covered = ((billed * room_cap) / inferred_room_rate).quantize(TWO_PLACES, rounding=ROUND_HALF_UP)
             cut = (billed - covered).quantize(TWO_PLACES, rounding=ROUND_HALF_UP)
             eligible_subtotal += covered
             total_cut_pre_claim += cut
-            cap_str = _clean_num_str(room_cap or Decimal("0"))
-            rate_str = _clean_num_str(inferred_room_rate or Decimal("0"))
-            num_i = int((room_cap or Decimal("0")) / 1000) if (room_cap or Decimal("0")) % 1000 == 0 else cap_str
-            den_i = int((inferred_room_rate or Decimal("0")) / 1000) if (inferred_room_rate or Decimal("0")) % 1000 == 0 else rate_str
+            cap_str = _clean_num_str(room_cap)
+            rate_str = _clean_num_str(inferred_room_rate)
+            num_i = int(room_cap / 1000) if room_cap % 1000 == 0 else cap_str
+            den_i = int(inferred_room_rate / 1000) if inferred_room_rate % 1000 == 0 else rate_str
             trace.append(
-                f"Room cap {_fmt_inr(room_cap or Decimal('0'))} ÷ actual {_fmt_inr(inferred_room_rate or Decimal('0'))} "
+                f"Room cap {_fmt_inr(room_cap)} ÷ actual {_fmt_inr(inferred_room_rate)} "
                 f"= {num_i}/{den_i} paid"
             )
             trace.append(f"{_fmt_inr(billed)} × ({num_i}/{den_i}) = {_fmt_inr(covered)} covered")
@@ -717,7 +842,7 @@ def evaluate_bill(
                 "rule_applied": "proportionate_deduction",
                 "reason_plain": (
                     f"Proportionate deduction ({num_i}/{den_i} paid) triggered because room rent "
-                    f"exceeded the {_fmt_inr(room_cap or Decimal('0'))}/day cap ({prop_clause['clause_code']})."
+                    f"exceeded the {_fmt_inr(room_cap)}/day cap ({prop_clause['clause_code']})."
                 ),
                 "uncertainty_note": None,
                 "confidence": "high",
@@ -750,6 +875,89 @@ def evaluate_bill(
             "confidence": "high",
             "calculation_trace": trace,
             "citations": [top_clause],
+        })
+
+    # ----------------------------------------------------------------------
+    # Pass 2: GST Lines Inherit Their Parent Line Item's Payable Ratio
+    # ----------------------------------------------------------------------
+    all_non_gst_verdicts = list(verdicts)
+    for g in gst_items:
+        g_id = g["id"]
+        g_desc = g["description"]
+        g_billed: Decimal = g["billed"]
+        parent_hint = g_desc.lower().split(" on ")[-1].strip() if " on " in g_desc.lower() else ""
+        parent_verdict = None
+        if parent_hint:
+            parent_verdict = next(
+                (v for v in all_non_gst_verdicts if parent_hint in v["description"].lower()),
+                None,
+            )
+            if parent_verdict is None:
+                p_tokens = {t for t in parent_hint.split() if len(t) > 2}
+                if p_tokens:
+                    best = max(
+                        all_non_gst_verdicts,
+                        key=lambda v: len(p_tokens & set(v["description"].lower().split())),
+                        default=None,
+                    )
+                    if best and len(p_tokens & set(best["description"].lower().split())) > 0:
+                        parent_verdict = best
+
+        if parent_verdict is None or parent_verdict.get("status") == "needs_checking":
+            total_needs_checking += g_billed
+            verdicts.append({
+                "bill_item_id": g_id,
+                "description": g_desc,
+                "category": "gst",
+                "billed_amount": _clean_num_str(g_billed),
+                "covered_amount": "0",
+                "cut_amount": "0",
+                "needs_checking_amount": _clean_num_str(g_billed),
+                "status": "needs_checking",
+                "rule_applied": "gst_parent_unresolved",
+                "reason_plain": (
+                    "Could not match this GST line to a verified parent bill item. "
+                    "Please confirm its taxable parent item."
+                ),
+                "uncertainty_note": "GST inherits parent item's payable ratio.",
+                "confidence": "low",
+                "calculation_trace": [f"Billed amount: {_fmt_inr(g_billed)}", "Parent item unresolved -> Needs checking."],
+                "citations": [],
+            })
+            continue
+
+        p_billed = Decimal(str(parent_verdict["billed_amount"]))
+        p_covered = Decimal(str(parent_verdict["covered_amount"]))
+        if p_billed <= 0:
+            g_covered = Decimal("0")
+        else:
+            g_covered = ((g_billed * p_covered) / p_billed).quantize(TWO_PLACES, rounding=ROUND_HALF_UP)
+        g_cut = (g_billed - g_covered).quantize(TWO_PLACES, rounding=ROUND_HALF_UP)
+        eligible_subtotal += g_covered
+        total_cut_pre_claim += g_cut
+        status = "likely_covered" if g_cut == 0 else "likely_not_covered"
+        verdicts.append({
+            "bill_item_id": g_id,
+            "description": g_desc,
+            "category": "gst",
+            "billed_amount": _clean_num_str(g_billed),
+            "covered_amount": _clean_num_str(g_covered),
+            "cut_amount": _clean_num_str(g_cut),
+            "needs_checking_amount": "0",
+            "status": status,
+            "rule_applied": "gst_parent_ratio",
+            "reason_plain": (
+                f"GST follows parent item '{parent_verdict['description']}' payable ratio "
+                f"({_fmt_inr(p_covered)} / {_fmt_inr(p_billed)})."
+            ),
+            "uncertainty_note": None,
+            "confidence": "high",
+            "calculation_trace": [
+                f"Billed amount: {_fmt_inr(g_billed)}",
+                f"Parent '{parent_verdict['description']}': {_fmt_inr(p_covered)} ÷ {_fmt_inr(p_billed)} paid",
+                f"GST covered: {_fmt_inr(g_covered)} | Cut: {_fmt_inr(g_cut)}",
+            ],
+            "citations": parent_verdict.get("citations", []),
         })
 
     # ----------------------------------------------------------------------

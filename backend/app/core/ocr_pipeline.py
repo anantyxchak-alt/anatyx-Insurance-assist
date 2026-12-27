@@ -37,10 +37,11 @@ def _ocr_image_bytes_with_gemini(image_bytes: bytes, mime_type: str) -> tuple[st
         from google.genai import types  # type: ignore
 
         client = genai.Client(api_key=api_key)
-        model = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
-        resp = client.models.generate_content(
-            model=model,
-            contents=[
+        from app.core.gemini_client import _generate_with_fallback
+
+        resp = _generate_with_fallback(
+            client,
+            [
                 types.Part.from_bytes(data=image_bytes, mime_type=mime_type),
                 (
                     "Transcribe ALL visible printed and handwritten text verbatim from this "
@@ -48,7 +49,7 @@ def _ocr_image_bytes_with_gemini(image_bytes: bytes, mime_type: str) -> tuple[st
                     "Do NOT summarize or invent missing text. Mark illegible words as [ILLEGIBLE]."
                 ),
             ],
-            config={"temperature": 0},
+            {"temperature": 0},
         )
         text = (resp.text or "").strip()
         if not text:

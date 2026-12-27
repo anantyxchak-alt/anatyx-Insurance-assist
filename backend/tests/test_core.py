@@ -335,6 +335,137 @@ class TestAnatyxCore(unittest.TestCase):
             else:
                 os.environ["SAMPLE_DATA_DIR"] = prev
 
+    def test_gemini_fallback_handles_503_unavailable(self) -> None:
+        from unittest.mock import patch
+        from app.core.gemini_client import _generate_with_fallback
+
+        calls: list[str] = []
+
+        class _BusyError(Exception):
+            code = 503
+
+        class _FakeModels:
+            def generate_content(self, *, model, contents, config):
+                calls.append(model)
+                if model == "gemini-3.5-flash-lite":
+                    raise _BusyError("503 UNAVAILABLE high demand")
+                return {"ok": model}
+
+        class _FakeClient:
+            models = _FakeModels()
+
+        with patch("app.core.gemini_client.time.sleep"):
+            res = _generate_with_fallback(_FakeClient(), "hello", {"temperature": 0})
+        self.assertEqual(res, {"ok": "gemini-3.5-flash"})
+        self.assertEqual(calls, ["gemini-3.5-flash-lite", "gemini-3.5-flash-lite", "gemini-3.5-flash"])
+
+    def test_five_faults_deterministic_classification_and_math(self) -> None:
+        """Regression suite covering devices, cath lab, nursing, room GST, admin fees, robotic, and unknown."""
+        from app.core.item_classifier import classify_item_description
+
+        self.assertEqual(classify_item_description("PTCA Balloon Catheter"), ("device", False))
+        self.assertEqual(classify_item_description("Coronary Guidewire"), ("device", False))
+        self.assertEqual(classify_item_description("Cath Lab Procedure Charges"), ("professional_fee", True))
+        self.assertEqual(classify_item_description("Nursing Charges"), ("professional_fee", True))
+        self.assertEqual(classify_item_description("GST on Deluxe Room Rent"), ("gst", False))
+        self.assertEqual(classify_item_description("Registration & Documentation Fee"), ("consumables", False))
+        self.assertEqual(classify_item_description("Robotic Surgery Charges"), ("modern_treatment", False))
+        self.assertEqual(classify_item_description("Mystery Unlisted Hospital Surcharge"), ("unknown", False))
+
+        limits = {
+            "sum_insured": "500000",
+            "room_rent_daily_cap": "5000",
+            "icu_daily_cap": "10000",
+            "proportionate_deduction_applies": True,
+            "deductible_amount": "10000",
+            "copay_pct": "10",
+            "excluded_categories": ["consumables"],
+            "consumables_rider_active": False,
+        }
+        items = [
+            {"id": "room", "description": "Deluxe Room Rent (2 days)", "quantity": "2", "unit_price": "8000", "billed_amount": "16000", "days": 2},
+            {"id": "gst_room", "description": "GST on Deluxe Room Rent", "quantity": "1", "unit_price": "800", "billed_amount": "800"},
+            {"id": "nursing", "description": "Nursing Charges (2 days)", "quantity": "2", "unit_price": "1200", "billed_amount": "2400", "days": 2},
+            {"id": "cath_lab", "description": "Cath Lab Procedure Charges", "quantity": "1", "unit_price": "55000", "billed_amount": "55000"},
+            {"id": "balloons", "description": "Coronary Balloons", "quantity": "2", "unit_price": "9500", "billed_amount": "19000"},
+            {"id": "admin", "description": "Registration & Documentation Fee", "quantity": "1", "unit_price": "850", "billed_amount": "850"},
+        ]
+        matched = match_clauses_for_bill(items, self.clauses, limits, daily_room_rate=8000)
+        res = evaluate_bill(limits, items, matched, daily_room_rate="8000")
+        by_id = {v["bill_item_id"]: v for v in res["verdicts"]}
+
+        # 1. Medical devices covered in full under CL-3.3/CL-2.2
+        self.assertEqual(by_id["balloons"]["category"], "device")
+        self.assertEqual(by_id["balloons"]["status"], "likely_covered")
+        self.assertEqual(by_id["balloons"]["covered_amount"], "19000")
+
+        # 2. Cath lab is room-linked (NOT modern/robotic CL-7.1): 55,000 * 5/8 = 34,375
+        self.assertEqual(by_id["cath_lab"]["covered_amount"], "34375")
+        self.assertEqual(by_id["cath_lab"]["rule_applied"], "proportionate_deduction")
+
+        # 3. Nursing is room-linked (NOT room cap): 2,400 * 5/8 = 1,500
+        self.assertEqual(by_id["nursing"]["covered_amount"], "1500")
+        self.assertEqual(by_id["nursing"]["rule_applied"], "proportionate_deduction")
+
+        # 4. GST on room inherits parent ratio: 800 * (10,000 / 16,000) = 500
+        self.assertEqual(by_id["gst_room"]["covered_amount"], "500")
+        self.assertEqual(by_id["gst_room"]["cut_amount"], "300")
+        self.assertEqual(by_id["gst_room"]["rule_applied"], "gst_parent_ratio")
+
+        # 5. Admin fees excluded under CL-5.1 (NOT unresolved)
+        self.assertEqual(by_id["admin"]["status"], "likely_not_covered")
+        self.assertEqual(by_id["admin"]["rule_applied"], "exclusion")
+        self.assertEqual(by_id["admin"]["citations"][0]["clause_code"], "CL-5.1")
+        self.assertEqual(by_id["admin"]["cut_amount"], "850")
+
+        # Negative case: Robotic Surgery Charges without rider -> needs_checking (NOT paid!)
+        robot_items = [
+            {"id": "rob", "description": "Robotic Surgery Charges", "quantity": "1", "unit_price": "90000", "billed_amount": "90000"}
+        ]
+        robot_matched = match_clauses_for_bill(robot_items, self.clauses, limits)
+        robot_res = evaluate_bill(limits, robot_items, robot_matched)
+        self.assertEqual(robot_res["verdicts"][0]["status"], "needs_checking")
+        self.assertEqual(robot_res["verdicts"][0]["covered_amount"], "0")
+
+        # Unknown item stays under Needs Checking instead of being guessed
+        unk_items = [
+            {"id": "unk", "description": "Quantum Wellness Harmony Charge", "quantity": "1", "unit_price": "1500", "billed_amount": "1500"}
+        ]
+        unk_matched = match_clauses_for_bill(unk_items, self.clauses, limits)
+        unk_res = evaluate_bill(limits, unk_items, unk_matched)
+        self.assertEqual(unk_res["verdicts"][0]["status"], "needs_checking")
+        self.assertEqual(unk_res["verdicts"][0]["covered_amount"], "0")
+        self.assertEqual(unk_res["verdicts"][0]["citations"], [])
+
+    def test_exact_admissible_and_insurer_payout_with_deductible_and_copay(self) -> None:
+        """Exact Decimal check: admissible 195285.33 -> deductible 10k -> 10% copay -> insurer 166756.80."""
+        limits = {
+            "sum_insured": "500000",
+            "room_rent_daily_cap": "5000",
+            "icu_daily_cap": "10000",
+            "proportionate_deduction_applies": True,
+            "deductible_amount": "10000",
+            "copay_pct": "10",
+            "excluded_categories": ["consumables"],
+            "consumables_rider_active": False,
+        }
+        # Admissible sum: 10000 + 500 + 1500 + 34375 + 19000 + 129910.33 = 195285.33
+        items = [
+            {"id": "room", "description": "Deluxe Room Rent (2 days)", "quantity": "2", "unit_price": "8000", "billed_amount": "16000", "days": 2},
+            {"id": "gst_room", "description": "GST on Deluxe Room Rent", "quantity": "1", "unit_price": "800", "billed_amount": "800"},
+            {"id": "nursing", "description": "Nursing Charges (2 days)", "quantity": "2", "unit_price": "1200", "billed_amount": "2400", "days": 2},
+            {"id": "cath_lab", "description": "Cath Lab Procedure Charges", "quantity": "1", "unit_price": "55000", "billed_amount": "55000"},
+            {"id": "balloons", "description": "Coronary Balloons", "quantity": "2", "unit_price": "9500", "billed_amount": "19000"},
+            {"id": "stent", "description": "Cardiac Stent Implant", "quantity": "1", "unit_price": "129910.33", "billed_amount": "129910.33"},
+            {"id": "admin", "description": "Registration & Documentation Fee", "quantity": "1", "unit_price": "850", "billed_amount": "850"},
+        ]
+        matched = match_clauses_for_bill(items, self.clauses, limits, daily_room_rate=8000)
+        res = evaluate_bill(limits, items, matched, daily_room_rate="8000")
+        self.assertEqual(res["summary"]["eligible_subtotal"], "195285.33")
+        self.assertEqual(res["summary"]["deductible_applied"], "10000")
+        self.assertEqual(res["summary"]["copay_applied"], "18528.53")
+        self.assertEqual(res["summary"]["total_likely_covered"], "166756.80")
+
 
 if __name__ == "__main__":
     unittest.main()
