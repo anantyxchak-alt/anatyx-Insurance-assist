@@ -9,7 +9,9 @@ export type ItemCategory =
   | "professional_fee"
   | "medicines_diagnostics"
   | "implant"
+  | "device"
   | "consumables"
+  | "gst"
   | "modern_treatment"
   | "unknown";
 

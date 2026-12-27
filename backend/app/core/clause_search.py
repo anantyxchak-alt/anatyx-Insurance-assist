@@ -16,6 +16,12 @@ import re
 from collections import Counter
 from typing import Any
 
+from app.core.item_classifier import (
+    apply_deterministic_rules,
+    is_exclusion_term,
+    is_explicit_modern_trigger,
+)
+
 
 TOKEN_RE = re.compile(r"[a-z0-9]+")
 STOPWORDS = {
@@ -232,11 +238,19 @@ def match_clauses_for_bill(
     policy_limits: dict[str, Any],
     daily_room_rate: float | None = None,
 ) -> dict[str, list[dict[str, Any]]]:
-    """Match the best policy clauses for every line item in a bill."""
+    """Match the best policy clauses for every line item in a bill.
+
+    Deterministic rules run FIRST:
+    - Exclusion terms (gloves/PPE/syringes/cotton/gauze/kits/registration/documentation)
+      always match the exclusion clause (CL-5.1) before retrieval.
+    - Medical devices (catheter/guidewire/balloon) match CL-2.2 / CL-3.3.
+    - CL-7.1 (modern/robotic) is never returned unless an explicit trigger is present.
+    """
+    normalized_items = [apply_deterministic_rules(i) for i in bill_items]
     room_cap = float(policy_limits.get("room_rent_daily_cap") or 0)
     inferred_rate = daily_room_rate
     if inferred_rate is None:
-        for item in bill_items:
+        for item in normalized_items:
             if item.get("category") == "room_rent":
                 inferred_rate = float(item.get("unit_price") or 0)
                 break
@@ -247,15 +261,46 @@ def match_clauses_for_bill(
         and inferred_rate > room_cap
     )
 
+    excl_clause = next((c for c in clauses if c.get("rule_type") == "exclusion"), None)
+    exempt_clause = next((c for c in clauses if c.get("rule_type") == "fixed_exempt"), None)
+    med_clause = next((c for c in clauses if c.get("category") == "medicines_diagnostics"), None)
+
     out: dict[str, list[dict[str, Any]]] = {}
-    for item in bill_items:
+    for item in normalized_items:
+        item_id = str(item["id"])
+        desc = str(item.get("description", ""))
+        cat = str(item.get("category") or "unknown").lower()
+
+        if is_exclusion_term(desc) and excl_clause:
+            out[item_id] = [{**excl_clause, "match_type": "fts", "relevance_score": 1.0}]
+            continue
+
+        if cat == "device":
+            device_hits: list[dict[str, Any]] = []
+            if exempt_clause:
+                device_hits.append({**exempt_clause, "match_type": "fts", "relevance_score": 1.0})
+            if med_clause:
+                device_hits.append({**med_clause, "match_type": "fts", "relevance_score": 0.9})
+            out[item_id] = device_hits
+            continue
+
+        if cat == "gst":
+            out[item_id] = []
+            continue
+
+        # Never allow non-modern items to match CL-7.1 via retrieval keywords
+        search_pool = (
+            clauses
+            if (cat == "modern_treatment" or is_explicit_modern_trigger(desc))
+            else [c for c in clauses if c.get("rule_type") != "needs_checking"]
+        )
         room_linked = bool(item.get("room_linked", False))
         hits = hybrid_search_clauses(
-            query_text=item.get("description", ""),
-            clauses=clauses,
-            category_hint=item.get("category"),
+            query_text=desc,
+            clauses=search_pool,
+            category_hint=cat,
             room_exceeded=(room_exceeded and room_linked),
             top_k=3,
         )
-        out[str(item["id"])] = hits
+        out[item_id] = hits
     return out

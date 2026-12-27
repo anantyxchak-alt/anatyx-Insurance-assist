@@ -134,7 +134,9 @@ class BillItemIn(BaseModel):
         "professional_fee",
         "medicines_diagnostics",
         "implant",
+        "device",
         "consumables",
+        "gst",
         "modern_treatment",
         "unknown",
     ] = "unknown"

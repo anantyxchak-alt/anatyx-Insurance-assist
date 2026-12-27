@@ -46,7 +46,9 @@ const CATEGORIES: { value: ItemCategory; label: string }[] = [
   { value: "professional_fee", label: "Doctor / Surgeon / OT" },
   { value: "medicines_diagnostics", label: "Medicines & Labs" },
   { value: "implant", label: "Fixed-MRP Implant" },
-  { value: "consumables", label: "Consumables" },
+  { value: "device", label: "Medical Device" },
+  { value: "consumables", label: "Consumables / Admin" },
+  { value: "gst", label: "GST (Parent Ratio)" },
   { value: "modern_treatment", label: "Modern / Robotic" },
   { value: "unknown", label: "Unclassified / Check" },
 ];

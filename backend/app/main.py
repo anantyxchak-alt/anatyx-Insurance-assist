@@ -67,6 +67,7 @@ from app.core.auth import (
 from app.core.clause_search import match_clauses_for_bill
 from app.core.crypto import encryption_enabled
 from app.core.gemini_client import (
+    GeminiUnavailableError,
     extract_bill_items_with_gemini,
     extract_policy_limits_with_gemini,
     gemini_enabled,
@@ -528,7 +529,10 @@ async def create_uploaded_case(
         )
 
     raw_bill_text = "\n".join(pages)
-    bill_extract = extract_bill_items_with_gemini(raw_bill_text)
+    try:
+        bill_extract = extract_bill_items_with_gemini(raw_bill_text)
+    except GeminiUnavailableError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
     if bill_extract.get("mode") != "gemini_live":
         raise HTTPException(
             status_code=503,
@@ -651,7 +655,10 @@ async def create_uploaded_case(
                 "ocr_quality_score": sched_quality,
             }
         )
-        sched_extract = extract_policy_limits_with_gemini("\n".join(sched_pages))
+        try:
+            sched_extract = extract_policy_limits_with_gemini("\n".join(sched_pages))
+        except GeminiUnavailableError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
         if sched_extract.get("limits"):
             limits_dict.update(
                 {k: v for k, v in sched_extract["limits"].items() if v is not None}
