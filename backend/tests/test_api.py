@@ -290,6 +290,25 @@ class TestAnatyxAPI(unittest.TestCase):
         self.assertGreaterEqual(purged.json()["purged"], 1)
         self.assertIsNone(store.get_case(cid))
 
+    def test_upload_image_without_vision_consent_blocks_gemini(self) -> None:
+        from unittest.mock import patch
+
+        headers = self._register_and_headers("ocrprivacy@example.com")
+        fake_png = b"\x89PNG\r\n\x1a\nfakebillimage"
+        with (
+            patch("app.core.ocr_pipeline._ocr_image_bytes_with_tesseract", return_value=None),
+            patch("app.core.ocr_pipeline._ocr_image_bytes_with_gemini") as mock_gem,
+        ):
+            resp = self.client.post(
+                "/api/cases",
+                headers=headers,
+                data={"consent": "true", "allow_unmasked_image_ocr": "false"},
+                files={"hospital_bill": ("bill_photo.png", fake_png, "image/png")},
+            )
+        mock_gem.assert_not_called()
+        self.assertEqual(resp.status_code, 422)
+        self.assertEqual(resp.json()["detail"]["code"], "image_ocr_consent_required")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -484,6 +484,7 @@ async def create_uploaded_case(
     policy_schedule: UploadFile | None = File(default=None),
     hospital_bill: UploadFile | None = File(default=None),
     simulate_blurry_scan: bool = Form(default=False),
+    allow_unmasked_image_ocr: bool = Form(default=False),
     user: dict[str, Any] = Depends(get_current_user),
 ) -> dict[str, Any]:
     if not consent:
@@ -505,24 +506,28 @@ async def create_uploaded_case(
         bill_bytes,
         filename=hospital_bill.filename or "hospital_bill.pdf",
         content_type=hospital_bill.content_type or "application/pdf",
+        allow_unmasked_image_ocr=allow_unmasked_image_ocr,
     )
     if simulate_blurry_scan:
         quality = 0.25
-    quality_gate = check_scan_quality(quality, pages)
+    quality_gate = check_scan_quality(quality, pages, engine=engine)
     if not quality_gate["readable"]:
+        err_code = quality_gate.get("code") or "unreadable_scan"
         logger.warning(
-            "422 unreadable_scan on POST /api/cases: filename=%r mime=%r engine=%s simulate_blur=%s quality=%s chars=%s",
+            "422 %s on POST /api/cases: filename=%r mime=%r engine=%s simulate_blur=%s allow_vision=%s quality=%s chars=%s",
+            err_code,
             hospital_bill.filename,
             hospital_bill.content_type,
             engine,
             simulate_blurry_scan,
+            allow_unmasked_image_ocr,
             quality_gate["quality_score"],
             quality_gate["total_chars"],
         )
         raise HTTPException(
             status_code=422,
             detail={
-                "code": "unreadable_scan",
+                "code": err_code,
                 "message": quality_gate["message"],
                 "quality_score": quality_gate["quality_score"],
             },
@@ -582,6 +587,7 @@ async def create_uploaded_case(
             wording_bytes,
             filename=policy_wording.filename or "policy_wording.pdf",
             content_type=policy_wording.content_type or "application/pdf",
+            allow_unmasked_image_ocr=allow_unmasked_image_ocr,
         )
         custom_clauses = parse_policy_wording_into_clauses(wording_pages)
         documents.append(
@@ -645,6 +651,7 @@ async def create_uploaded_case(
             sched_bytes,
             filename=policy_schedule.filename or "policy_schedule.pdf",
             content_type=policy_schedule.content_type or "application/pdf",
+            allow_unmasked_image_ocr=allow_unmasked_image_ocr,
         )
         documents.append(
             {

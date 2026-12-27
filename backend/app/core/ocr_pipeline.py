@@ -1,13 +1,13 @@
-"""OCR & Document Quality Gate Pipeline.
+"""OCR & Document Quality Gate Pipeline (Privacy-First Order).
 
-Supports:
-1. Digital PDF text extraction via PyMuPDF (`fitz`).
-2. Scanned PDFs & photos (`.png`, `.jpg`, `.jpeg`, `.webp`) via:
-   - Gemini Vision OCR (when `GEMINI_API_KEY` is configured)
-   - Local `pytesseract` OCR fallback (if installed)
-3. Pure-Python PDF text stream fallback (for uncompressed demo PDFs).
-4. Scan quality gate: detects unreadable / low-text / blurred scans and returns
-   a clear prompt asking for a sharper copy instead of guessing.
+Extraction order for photos & scanned PDF pages:
+1. Digital PDF embedded text via PyMuPDF (`fitz`).
+2. Local Tesseract OCR (`pytesseract`) FIRST — zero image bytes leave the server.
+   Callers must mask extracted text locally (`sanitize_for_llm`) before sending
+   any text to Gemini for structured parsing.
+3. Gemini Vision OCR ONLY when `allow_unmasked_image_ocr=True` (explicit user
+   consent acknowledging raw image bytes with unmasked IDs leave the server).
+4. Pure-Python PDF text stream fallback (for uncompressed demo PDFs).
 """
 
 from __future__ import annotations
@@ -22,13 +22,13 @@ from app.core.paths import get_sample_data_dir
 
 logger = logging.getLogger(__name__)
 
-
 MIN_CHARS_PER_PAGE = 40
 MIN_QUALITY_SCORE = 0.60
 LOW_OCR_CONFIDENCE_THRESHOLD = 0.80
 
 
 def _ocr_image_bytes_with_gemini(image_bytes: bytes, mime_type: str) -> tuple[str, float] | None:
+    """Send raw image bytes to Gemini Vision OCR (only call with explicit user consent)."""
     api_key = os.getenv("GEMINI_API_KEY")
     if not api_key:
         return None
@@ -87,8 +87,32 @@ def _ocr_image_bytes_with_tesseract(image_bytes: bytes) -> tuple[str, float] | N
         return text, avg_conf
     except ImportError:
         return None
-    except Exception:
+    except Exception as exc:
+        logger.warning("Local Tesseract OCR failed: %s", exc)
         return None
+
+
+def _ocr_image_privacy_first(
+    image_bytes: bytes,
+    mime_type: str,
+    *,
+    allow_unmasked_image_ocr: bool,
+) -> tuple[str, float, str]:
+    """Try local Tesseract FIRST; only send raw image to Gemini with explicit consent."""
+    tess = _ocr_image_bytes_with_tesseract(image_bytes)
+    if tess is not None and len(tess[0].strip()) >= MIN_CHARS_PER_PAGE:
+        return tess[0], tess[1], "tesseract_ocr"
+
+    if not allow_unmasked_image_ocr:
+        return "", 0.0, "ocr_consent_required"
+
+    gem = _ocr_image_bytes_with_gemini(image_bytes, mime_type)
+    if gem is not None:
+        return gem[0], gem[1], "gemini_vision_ocr"
+
+    if tess is not None:
+        return tess[0], tess[1], "tesseract_ocr"
+    return "", 0.0, "ocr_unavailable"
 
 
 def extract_text_from_document(
@@ -96,8 +120,12 @@ def extract_text_from_document(
     *,
     filename: str = "document.pdf",
     content_type: str = "application/pdf",
+    allow_unmasked_image_ocr: bool = False,
 ) -> tuple[list[str], float, str]:
-    """Extract per-page text from a digital PDF, scanned PDF, or photo."""
+    """Extract per-page text from a digital PDF, scanned PDF, or photo.
+
+    Never sends raw image bytes to Gemini Vision unless `allow_unmasked_image_ocr=True`.
+    """
     lower_name = filename.lower()
     is_image = content_type.startswith("image/") or lower_name.endswith(
         (".png", ".jpg", ".jpeg", ".webp")
@@ -107,23 +135,20 @@ def extract_text_from_document(
         mime = content_type if content_type.startswith("image/") else (
             "image/png" if lower_name.endswith(".png") else "image/jpeg"
         )
-        gem = _ocr_image_bytes_with_gemini(file_bytes, mime)
-        if gem is not None:
-            return [gem[0]], gem[1], "gemini_vision_ocr"
-        tess = _ocr_image_bytes_with_tesseract(file_bytes)
-        if tess is not None:
-            return [tess[0]], tess[1], "tesseract_ocr"
-        return [""], 0.0, "ocr_unavailable"
+        text, score, engine = _ocr_image_privacy_first(
+            file_bytes, mime, allow_unmasked_image_ocr=allow_unmasked_image_ocr
+        )
+        return [text], score, engine
 
-    # Digital PDF path first, then render scanned pages for OCR if text is sparse
+    # Digital PDF path first, then render scanned pages -> Tesseract FIRST -> Gemini only with consent
     try:
         import fitz  # type: ignore
 
         doc = fitz.open(stream=file_bytes, filetype="pdf")
         pages: list[str] = []
         scores: list[float] = []
-        used_ocr = False
-        engine = "pymupdf"
+        used_ocr_engines: set[str] = set()
+        needs_consent = False
 
         for page in doc:
             txt = page.get_text("text").strip()
@@ -131,28 +156,31 @@ def extract_text_from_document(
                 pages.append(txt)
                 scores.append(min(0.99, round(len(txt) / 350.0, 2)))
             else:
-                # Scanned page -> render PNG and run OCR if available
                 pix = page.get_pixmap(dpi=200)
                 png_bytes = pix.tobytes("png")
-                ocr_res = _ocr_image_bytes_with_gemini(png_bytes, "image/png")
-                if ocr_res is not None:
-                    pages.append(ocr_res[0])
-                    scores.append(ocr_res[1])
-                    used_ocr = True
-                    engine = "pymupdf+gemini_vision_ocr"
+                ocr_txt, ocr_score, ocr_eng = _ocr_image_privacy_first(
+                    png_bytes, "image/png", allow_unmasked_image_ocr=allow_unmasked_image_ocr
+                )
+                if ocr_eng == "ocr_consent_required":
+                    needs_consent = True
+                    pages.append(txt)
+                    scores.append(0.0)
+                elif ocr_eng in ("tesseract_ocr", "gemini_vision_ocr"):
+                    used_ocr_engines.add(ocr_eng)
+                    pages.append(ocr_txt)
+                    scores.append(ocr_score)
                 else:
-                    tess_res = _ocr_image_bytes_with_tesseract(png_bytes)
-                    if tess_res is not None:
-                        pages.append(tess_res[0])
-                        scores.append(tess_res[1])
-                        used_ocr = True
-                        engine = "pymupdf+tesseract_ocr"
-                    else:
-                        pages.append(txt)
-                        scores.append(0.20)
+                    pages.append(txt)
+                    scores.append(0.20)
         doc.close()
         avg_score = round(sum(scores) / max(len(scores), 1), 2) if scores else 0.20
-        return pages, avg_score, engine if used_ocr or pages else "pymupdf"
+        if needs_consent and not used_ocr_engines:
+            return pages, 0.0, "ocr_consent_required"
+        if used_ocr_engines:
+            engine = "pymupdf+" + "+".join(sorted(used_ocr_engines))
+        else:
+            engine = "pymupdf"
+        return pages, avg_score, engine
     except ImportError:
         pass
 
@@ -184,21 +212,42 @@ def extract_text_from_pdf(pdf_bytes: bytes) -> tuple[list[str], float, str]:
     return [text], quality, "python_fallback"
 
 
-def check_scan_quality(quality_score: float, pages_text: list[str]) -> dict[str, Any]:
+def check_scan_quality(
+    quality_score: float,
+    pages_text: list[str],
+    *,
+    engine: str | None = None,
+) -> dict[str, Any]:
     """Return whether a document is readable enough to extract safely."""
     total_chars = sum(len(p.strip()) for p in pages_text)
+    if engine == "ocr_consent_required":
+        return {
+            "readable": False,
+            "quality_score": 0.0,
+            "total_chars": total_chars,
+            "low_confidence_threshold": LOW_OCR_CONFIDENCE_THRESHOLD,
+            "code": "image_ocr_consent_required",
+            "message": (
+                "This file is an image or scanned PDF that local OCR (Tesseract) could not read. "
+                "To protect your privacy, raw images are NOT sent to Gemini Vision automatically. "
+                "Upload a digital text PDF, install Tesseract locally, or explicitly check "
+                "'Allow sending raw image to Gemini Vision OCR' (only for non-sensitive/synthetic documents)."
+            ),
+        }
+
     readable = quality_score >= MIN_QUALITY_SCORE and total_chars >= MIN_CHARS_PER_PAGE
     return {
         "readable": readable,
         "quality_score": round(quality_score, 2),
         "total_chars": total_chars,
         "low_confidence_threshold": LOW_OCR_CONFIDENCE_THRESHOLD,
+        "code": None if readable else "unreadable_scan",
         "message": (
             "Document text is clear and ready for extraction."
             if readable
             else (
-                "This scan looks blurry or unreadable (or OCR is unavailable without "
-                "GEMINI_API_KEY / Tesseract). Please upload a clearer PDF or well-lit photo."
+                "This scan looks blurry or unreadable. Please upload a clearer PDF "
+                "or well-lit photo."
             )
         ),
     }
