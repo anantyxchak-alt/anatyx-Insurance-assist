@@ -466,6 +466,75 @@ class TestAnatyxCore(unittest.TestCase):
         self.assertEqual(res["summary"]["copay_applied"], "18528.53")
         self.assertEqual(res["summary"]["total_likely_covered"], "166756.80")
 
+    def test_ocr_never_calls_gemini_vision_without_consent(self) -> None:
+        from unittest.mock import patch
+        from app.core.ocr_pipeline import extract_text_from_document
+
+        fake_png = b"\x89PNG\r\n\x1a\nfakeimagebytes"
+        with (
+            patch("app.core.ocr_pipeline._ocr_image_bytes_with_tesseract", return_value=None) as mock_tess,
+            patch("app.core.ocr_pipeline._ocr_image_bytes_with_gemini") as mock_gem,
+        ):
+            pages, score, engine = extract_text_from_document(
+                fake_png,
+                filename="bill_photo.png",
+                content_type="image/png",
+                allow_unmasked_image_ocr=False,
+            )
+            mock_tess.assert_called_once()
+            mock_gem.assert_not_called()
+            self.assertEqual(engine, "ocr_consent_required")
+            self.assertEqual(score, 0.0)
+            self.assertEqual(pages, [""])
+
+            gate = check_scan_quality(score, pages, engine=engine)
+            self.assertFalse(gate["readable"])
+            self.assertEqual(gate["code"], "image_ocr_consent_required")
+
+    def test_ocr_prefers_local_tesseract_over_gemini_even_with_consent(self) -> None:
+        from unittest.mock import patch
+        from app.core.ocr_pipeline import extract_text_from_document
+
+        fake_png = b"\x89PNG\r\n\x1a\nfakeimagebytes"
+        long_text = "Hospital Bill Deluxe Room Rent Rs. 8000 per day Surgeon Fee Rs. 40000 Total Rs. 48000"
+        with (
+            patch("app.core.ocr_pipeline._ocr_image_bytes_with_tesseract", return_value=(long_text, 0.91)) as mock_tess,
+            patch("app.core.ocr_pipeline._ocr_image_bytes_with_gemini") as mock_gem,
+        ):
+            pages, score, engine = extract_text_from_document(
+                fake_png,
+                filename="bill_photo.png",
+                content_type="image/png",
+                allow_unmasked_image_ocr=True,
+            )
+            mock_tess.assert_called_once()
+            mock_gem.assert_not_called()
+            self.assertEqual(engine, "tesseract_ocr")
+            self.assertEqual(pages[0], long_text)
+            self.assertEqual(score, 0.91)
+
+    def test_ocr_calls_gemini_only_after_tesseract_fails_and_user_consents(self) -> None:
+        from unittest.mock import patch
+        from app.core.ocr_pipeline import extract_text_from_document
+
+        fake_png = b"\x89PNG\r\n\x1a\nfakeimagebytes"
+        ocr_text = "Scanned Hospital Bill Deluxe Room Rent Rs. 8000 per day Total Rs. 24000"
+        with (
+            patch("app.core.ocr_pipeline._ocr_image_bytes_with_tesseract", return_value=None) as mock_tess,
+            patch("app.core.ocr_pipeline._ocr_image_bytes_with_gemini", return_value=(ocr_text, 0.88)) as mock_gem,
+        ):
+            pages, score, engine = extract_text_from_document(
+                fake_png,
+                filename="bill_photo.png",
+                content_type="image/png",
+                allow_unmasked_image_ocr=True,
+            )
+            mock_tess.assert_called_once()
+            mock_gem.assert_called_once()
+            self.assertEqual(engine, "gemini_vision_ocr")
+            self.assertEqual(pages[0], ocr_text)
+            self.assertEqual(score, 0.88)
+
 
 if __name__ == "__main__":
     unittest.main()

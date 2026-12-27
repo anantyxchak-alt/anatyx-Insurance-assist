@@ -30,6 +30,7 @@ export default function CheckPage() {
   const [scheduleFile, setScheduleFile] = useState<File | null>(null);
   const [billFile, setBillFile] = useState<File | null>(null);
   const [simulateBlur, setSimulateBlur] = useState(false);
+  const [allowUnmaskedImageOcr, setAllowUnmaskedImageOcr] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -87,6 +88,7 @@ export default function CheckPage() {
       const fd = new FormData();
       fd.append("consent", "true");
       fd.append("simulate_blurry_scan", simulateBlur ? "true" : "false");
+      fd.append("allow_unmasked_image_ocr", allowUnmaskedImageOcr ? "true" : "false");
       if (wordingFile) fd.append("policy_wording", wordingFile);
       if (scheduleFile) fd.append("policy_schedule", scheduleFile);
       fd.append("hospital_bill", billFile);
@@ -314,6 +316,18 @@ export default function CheckPage() {
                     I understand this demo uses synthetic data, that personal
                     details are masked before AI extraction, and I can delete my
                     session anytime.
+                  </span>
+                </label>
+                <label className="flex items-start gap-2.5 text-xs text-slate-600 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={allowUnmaskedImageOcr}
+                    onChange={(e) => setAllowUnmaskedImageOcr(e.target.checked)}
+                    className="mt-0.5 rounded border-slate-300 text-amber-600 focus:ring-amber-500"
+                  />
+                  <span>
+                    Allow sending raw image / scanned PDF pages to Gemini Vision OCR only if local OCR (Tesseract) cannot read them.{" "}
+                    <strong>Unmasked IDs on the image will be sent</strong> — use only for synthetic or non-sensitive documents.
                   </span>
                 </label>
                 <label className="flex items-center gap-2.5 text-xs text-slate-500 cursor-pointer">
