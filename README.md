@@ -31,29 +31,44 @@ Anatyx helps patients, hospital billing desks, insurance advisors, and corporate
 
 ## Quickstart
 
-### 1. Generate Synthetic PDFs & Ground Truth (zero external deps)
+### Daily Start (Activate Backend & Frontend)
+
+After first-time setup below, run these in **two terminals**:
+
+**Terminal 1 — Backend (`http://localhost:8000`):**
+```bash
+cd backend && source .venv/bin/activate && uvicorn app.main:app --reload --port 8000
+```
+
+**Terminal 2 — Frontend (`http://localhost:3000`):**
+```bash
+cd frontend && NEXT_PUBLIC_API_URL=http://localhost:8000 npm run dev
+```
+
+*(Press `Ctrl+C` in each terminal to stop. To deactivate the Python virtualenv: `deactivate`.)*
+
+---
+
+### First-Time Setup
+
+#### 1. Generate Synthetic PDFs & Ground Truth (zero external deps)
 ```bash
 python3 sample_data/generate_samples.py
+python3 sample_data/generate_upload_test_pack.py
 ```
 
-### 2. Run Backend Tests & Golden QA Scorecard (zero external deps)
-```bash
-python3 -m unittest discover -s backend/tests -v
-python3 backend/eval/run_eval.py
-```
-
-### 3. Run the FastAPI Backend
+#### 2. Set Up & Run the FastAPI Backend
 ```bash
 cd backend
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
-cp .env.example .env   # Optional: add GEMINI_API_KEY & DATABASE_URL
+cp .env.example .env   # Add GEMINI_API_KEY (default model: gemini-3.5-flash-lite)
 uvicorn app.main:app --reload --port 8000
 ```
 Open API docs: http://localhost:8000/docs
 
-### 4. Run the Next.js Frontend
+#### 3. Set Up & Run the Next.js Frontend
 Requires Node.js 20+:
 ```bash
 cd frontend
@@ -63,7 +78,13 @@ npm run dev
 ```
 Open app: http://localhost:3000
 
-### 5. Full Stack via Docker (with PostgreSQL 16 + `pgvector`)
+#### 4. Run Backend Tests & Golden QA Scorecard
+```bash
+backend/.venv/bin/pytest backend/tests -v
+backend/.venv/bin/python backend/eval/run_eval.py
+```
+
+#### 5. Full Stack via Docker (with PostgreSQL 16 + `pgvector`)
 ```bash
 docker compose up --build
 ```
